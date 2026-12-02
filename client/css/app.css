@@ -1,0 +1,383 @@
+/* Koka TV — 1920x1080, Chromium M47. No CSS grid, no flex gap, no custom props. */
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  background: #0f1115;
+  color: #f1f1f1;
+  font-family: "Samsung Sans", "Noto Sans", Arial, sans-serif;
+  font-size: 28px;
+  -webkit-user-select: none;
+}
+
+body.player-mode { background: #000; }
+
+#screen {
+  position: absolute;
+  left: 0; top: 0;
+  width: 1920px; height: 1080px;
+  z-index: 2;
+  background: #0f1115;
+}
+
+body.player-mode #screen { background: transparent; }
+
+#video-layer {
+  position: absolute;
+  left: 0; top: 0;
+  width: 1920px; height: 1080px;
+  z-index: 1;
+  display: none;
+  background: #000;
+}
+
+body.player-mode #video-layer { display: block; }
+
+#video-layer object {
+  width: 1920px;
+  height: 1080px;
+  display: block;
+}
+
+#overlay {
+  position: absolute;
+  left: 0; top: 0;
+  width: 1920px; height: 1080px;
+  z-index: 6;
+  display: none;
+}
+
+#overlay.open { display: block; }
+
+#toast {
+  position: absolute;
+  left: 50%;
+  bottom: 80px;
+  margin-left: -400px;
+  width: 800px;
+  z-index: 8;
+  text-align: center;
+  font-size: 30px;
+  color: #fff;
+  opacity: 0;
+  -webkit-transition: opacity 200ms linear;
+  transition: opacity 200ms linear;
+  pointer-events: none;
+}
+
+#toast.show { opacity: 1; }
+
+/* ---------- header ---------- */
+
+.header {
+  position: absolute;
+  left: 0; top: 0;
+  width: 1920px; height: 110px;
+  padding: 0 60px;
+  box-sizing: border-box;
+  display: -webkit-box;
+  display: -webkit-flex;
+  display: flex;
+  -webkit-align-items: center;
+  align-items: center;
+}
+
+.header .brand {
+  font-size: 44px;
+  font-weight: bold;
+  color: #ff0033;
+  letter-spacing: 2px;
+  margin-right: 40px;
+}
+
+.header .spacer { -webkit-flex: 1; flex: 1; }
+
+.header .hbtn {
+  padding: 14px 28px;
+  margin-left: 16px;
+  border-radius: 8px;
+  background: #1c1f26;
+  color: #e8e8e8;
+  font-size: 26px;
+}
+
+.header .hbtn.focused {
+  background: #fff;
+  color: #000;
+}
+
+/* ---------- content ---------- */
+
+.content {
+  position: absolute;
+  left: 0; top: 110px;
+  width: 1920px; height: 970px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.content::-webkit-scrollbar { display: none; }
+
+.rows {
+  padding: 10px 60px 40px 60px;
+}
+
+.row-title {
+  font-size: 30px;
+  font-weight: bold;
+  margin: 26px 0 14px 0;
+  color: #e6e6e6;
+}
+
+.row {
+  white-space: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  height: 300px;
+}
+
+.row::-webkit-scrollbar { display: none; }
+
+.card {
+  display: inline-block;
+  vertical-align: top;
+  width: 360px;
+  margin-right: 24px;
+  border-radius: 10px;
+  background: #161920;
+  overflow: hidden;
+}
+
+.card.focused {
+  outline: 4px solid #ffffff;
+  background: #232833;
+}
+
+.card .thumb {
+  width: 360px;
+  height: 202px;
+  background: #000;
+  display: block;
+}
+
+.card .card-body {
+  padding: 10px 12px 16px 12px;
+  white-space: normal;
+}
+
+.card .card-title {
+  font-size: 24px;
+  line-height: 30px;
+  height: 60px;
+  overflow: hidden;
+  color: #f5f5f5;
+}
+
+.card .card-sub {
+  margin-top: 6px;
+  font-size: 20px;
+  color: #9aa0aa;
+}
+
+/* ---------- vertical list (search results) ---------- */
+
+.list {
+  padding: 10px 60px;
+}
+
+.li {
+  display: -webkit-box;
+  display: -webkit-flex;
+  display: flex;
+  -webkit-align-items: center;
+  align-items: center;
+  padding: 12px;
+  border-radius: 10px;
+  margin-bottom: 10px;
+  background: #14171d;
+}
+
+.li.focused { background: #2a2f3a; outline: 3px solid #fff; }
+
+.li img {
+  width: 240px;
+  height: 135px;
+  margin-right: 24px;
+  background: #000;
+}
+
+.li .li-title { font-size: 28px; color: #fff; }
+.li .li-sub { font-size: 22px; color: #9aa0aa; margin-top: 6px; }
+
+/* ---------- status / empty ---------- */
+
+.status {
+  position: absolute;
+  left: 0; top: 420px;
+  width: 1920px;
+  text-align: center;
+  font-size: 30px;
+  color: #9aa0aa;
+}
+
+.status .spin {
+  width: 56px; height: 56px;
+  margin: 0 auto 24px auto;
+  border: 6px solid #333;
+  border-top-color: #ff0033;
+  border-radius: 50%;
+  -webkit-animation: spin 1s linear infinite;
+  animation: spin 1s linear infinite;
+}
+
+@-webkit-keyframes spin { from { -webkit-transform: rotate(0deg); } to { -webkit-transform: rotate(360deg); } }
+@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+/* ---------- player OSD ---------- */
+
+.osd {
+  position: absolute;
+  left: 0; top: 0;
+  width: 1920px; height: 1080px;
+  z-index: 4;
+  color: #fff;
+  pointer-events: none;
+}
+
+.osd-top {
+  position: absolute;
+  left: 60px; top: 40px;
+  width: 1800px;
+}
+
+.osd-title { font-size: 34px; font-weight: bold; }
+.osd-sub { font-size: 24px; color: #b9bdc6; margin-top: 8px; }
+
+.osd-bottom {
+  position: absolute;
+  left: 60px; bottom: 50px;
+  width: 1800px;
+}
+
+.bar {
+  width: 1800px; height: 8px;
+  background: rgba(255,255,255,0.28);
+  border-radius: 4px;
+  margin-bottom: 16px;
+}
+
+.bar-fill {
+  height: 8px;
+  width: 0;
+  background: #ff0033;
+  border-radius: 4px;
+}
+
+.osd-line {
+  font-size: 24px;
+  color: #d7d9de;
+}
+
+.osd-line .right { float: right; }
+
+.hint {
+  position: absolute;
+  left: 60px; bottom: 120px;
+  width: 1800px;
+  font-size: 22px;
+  color: #9aa0aa;
+  text-align: center;
+}
+
+/* ---------- overlay menu ---------- */
+
+.modal {
+  position: absolute;
+  left: 0; top: 0;
+  width: 1920px; height: 1080px;
+  background: rgba(0,0,0,0.72);
+}
+
+.modal-box {
+  position: absolute;
+  left: 560px; top: 220px;
+  width: 800px;
+  padding: 30px 40px 36px 40px;
+  background: #171a21;
+  border-radius: 14px;
+}
+
+.modal-title { font-size: 32px; font-weight: bold; margin-bottom: 22px; }
+
+.modal-item {
+  padding: 16px 20px;
+  border-radius: 8px;
+  font-size: 28px;
+  color: #dcdcdc;
+}
+
+.modal-item.focused { background: #fff; color: #000; }
+.modal-item .dim { color: #8f95a0; font-size: 22px; margin-left: 12px; }
+
+/* ---------- keyboard ---------- */
+
+.kb {
+  position: absolute;
+  left: 160px; top: 90px;
+  width: 1600px;
+  padding: 30px 40px 40px 40px;
+  background: #171a21;
+  border-radius: 14px;
+}
+
+.kb-title { font-size: 28px; color: #9aa0aa; margin-bottom: 12px; }
+
+.kb-value {
+  font-size: 42px;
+  height: 64px;
+  line-height: 64px;
+  padding: 0 18px;
+  margin-bottom: 24px;
+  background: #0c0e12;
+  border-radius: 8px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.kb-row { white-space: nowrap; margin-bottom: 10px; }
+
+.kb-key {
+  display: inline-block;
+  min-width: 74px;
+  height: 74px;
+  line-height: 74px;
+  text-align: center;
+  margin-right: 10px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: #232833;
+  font-size: 28px;
+  color: #e9e9e9;
+}
+
+.kb-key.wide { min-width: 190px; }
+.kb-key.focused { background: #fff; color: #000; }
+
+/* ---------- settings ---------- */
+
+.settings { padding: 40px 80px; }
+
+.set-item {
+  padding: 22px 24px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: #161920;
+  font-size: 30px;
+}
+
+.set-item.focused { background: #fff; color: #000; }
+.set-item .val { float: right; color: #9aa0aa; }
+.set-item.focused .val { color: #333; }

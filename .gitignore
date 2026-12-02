@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+.dev/
+dist/
+*.wgt
+.buildResult/
+server/fixtures/*.mp4
+server/fixtures/*.webm
+server/fixtures/sample_hls/
+*.log
+.DS_Store

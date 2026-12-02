@@ -1,0 +1,53 @@
+html, body {
+  margin: 0; padding: 0;
+  width: 1920px; height: 1080px;
+  overflow: hidden;
+  background: #0f1115;
+  color: #e8e8e8;
+  font-family: "Samsung Sans", "Noto Sans", Arial, sans-serif;
+  font-size: 24px;
+}
+
+#title {
+  position: absolute; left: 60px; top: 36px;
+  font-size: 40px; font-weight: bold; color: #ff0033;
+}
+
+#hint {
+  position: absolute; left: 60px; top: 92px;
+  font-size: 22px; color: #8f95a0;
+}
+
+#video {
+  position: absolute; left: 1240px; top: 140px;
+  width: 620px; height: 349px;
+  background: #000;
+  border: 1px solid #333;
+}
+
+#list {
+  position: absolute; left: 60px; top: 150px;
+  width: 1140px;
+}
+
+.row {
+  padding: 10px 14px;
+  margin-bottom: 6px;
+  border-radius: 6px;
+  background: #161920;
+  font-size: 22px;
+}
+
+.row.focused { outline: 3px solid #fff; background: #232833; }
+.row .name { display: inline-block; width: 720px; }
+.row .st { display: inline-block; width: 110px; font-weight: bold; }
+.row .det { color: #8f95a0; font-size: 19px; }
+
+.pass { color: #57d38c; }
+.fail { color: #ff5a6e; }
+.skip { color: #d8b45a; }
+
+#keys {
+  position: absolute; left: 60px; bottom: 36px;
+  font-size: 22px; color: #9aa0aa;
+}
