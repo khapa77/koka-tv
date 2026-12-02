@@ -244,6 +244,7 @@ Koka.Router.add('player', (function () {
   function mount(rootEl, params) {
     mounted = true;
     failed = false;
+    root = rootEl;
     position = 0;
     duration = 0;
     id = params.id;
