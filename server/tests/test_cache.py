@@ -32,8 +32,8 @@ class CacheTest(unittest.TestCase):
         old = self._write(cache, "a/1080", 40, 1000)
         mid = self._write(cache, "b/1080", 40, 2000)
         new = self._write(cache, "c/1080", 40, 3000)
-        freed = cache.evict()
-        self.assertEqual(freed, 40)
+        removed = cache.evict()
+        self.assertEqual(removed, ["a/1080"])
         self.assertFalse(os.path.exists(old))
         self.assertTrue(os.path.exists(mid))
         self.assertTrue(os.path.exists(new))
@@ -41,8 +41,19 @@ class CacheTest(unittest.TestCase):
 
     def test_key_is_sanitized(self):
         cache = MediaCache(self.tmp, 1000)
-        path = cache.path_for("../../etc/passwd")
-        self.assertTrue(str(path).startswith(self.tmp))
+        with self.assertRaises(ValueError):
+            cache.path_for("../../etc/passwd")
+        path = cache.path_for("vid1/1080")
+        self.assertTrue(os.path.realpath(path).startswith(os.path.realpath(self.tmp)))
+
+    def test_evict_protects_published_key(self):
+        cache = MediaCache(self.tmp, 50)
+        keep = self._write(cache, "keep/1080", 40, 1000)
+        cold = self._write(cache, "cold/720", 40, 2000)
+        removed = cache.evict(protect_key="keep/1080")
+        self.assertEqual(removed, ["cold/720"])
+        self.assertTrue(os.path.exists(keep))
+        self.assertFalse(os.path.exists(cold))
 
 
 if __name__ == "__main__":

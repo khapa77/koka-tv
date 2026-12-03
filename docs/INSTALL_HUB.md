@@ -76,7 +76,9 @@ systemctl status koka-pot koka-hub --no-pager
 curl -s http://127.0.0.1:8080/api/v1/health | python3 -m json.tool
 ```
 
-Ожидается `"ok": true`, `"pot": true`, версия yt-dlp и строка ffmpeg.
+Ожидается `"ok": true`, `"ready": true`, `"pot": true`, версия yt-dlp и строка ffmpeg.
+`ready=false` означает, что yt-dlp отсутствует/не импортируется; `source_error`
+содержит код (обычно `E_NO_YTDLP`).
 
 ## 6. Обновление yt-dlp
 
@@ -121,7 +123,11 @@ sudo ufw allow from 192.168.1.0/24 to any port 8080 proto tcp
 ```
 
 Хаб не должен быть доступен из интернета: это персональный сервер без
-аутентификации.
+аутентификации. Для сужения CORS задайте `KOKA_CORS_ORIGINS` (список через
+запятую); `*` оставлен для LAN-разработки.
+
+VAAPI (опционально): `KOKA_VAAPI_DEVICE=/dev/dri/renderD128`; при ошибке
+аппаратного кодирования transcode автоматически повторяется на libx264.
 
 ## 8. Проверка с другой машины
 
@@ -142,5 +148,8 @@ curl -s 'http://<nuc-ip>:8080/api/v1/search?q=lofi'
 | `E_AUTH` в job | 403 / PO token / IP | проверить POT, сменить клиентов |
 | `E_SOURCE` | видео удалено/geo | не ретраить |
 | `E_PROBE` | ffmpeg выдал не тот кодек | смотреть лог job, проверить `-c copy` |
-| `E_DISK` | кэш заполнен | `KOKA_CACHE_LIMIT_GB`, `cache.evict` |
+| `E_DISK` | кэш заполнен или файл больше лимита | `KOKA_CACHE_LIMIT_GB`, `cache.evict` |
+| `E_TIMEOUT` | job превысил `KOKA_JOB_TIMEOUT_S` | увеличить лимит, проверить сеть |
+| `E_BUSY` | очередь jobs заполнена | `KOKA_MAX_JOBS`, дождаться |
+| `E_MISSING` | файл исчез после `ready` | повторить prepare |
 | Медиа 404 | job не готов | `GET /api/v1/jobs/<id>` |

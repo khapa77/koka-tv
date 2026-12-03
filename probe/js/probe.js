@@ -1,23 +1,32 @@
 var results = [];
 var media = [
-  { label: 'MP4 1080p AVC', key: 'mp4_1080', expect: 'ok',
-    detail: 'H.264 High@4.1 + AAC, progressive' },
+  { label: 'MP4 1080p AVC', key: 'mp4_1080', expect: 'ok', seekTo: 5000,
+    detail: 'H.264 High@4.1 + AAC, seek to 5 s' },
   { label: 'MP4 720p AVC', key: 'mp4_720', expect: 'ok',
     detail: 'fallback quality' },
   { label: 'HLS fMP4', key: 'hls', expect: 'ok',
     detail: 'EXT-X-MAP, no PLAYLIST-TYPE' },
-  { label: 'VP9 WebM', key: 'vp9', expect: 'fail',
-    detail: 'must be rejected: no VP9 in 17TV_STANDARD' }
+  { label: 'Two audio tracks', key: 'two_audio', expect: 'ok', tracks: 2,
+    detail: 'getTotalTrackInfo must report two AUDIO streams' },
+  { label: 'VP9 video only', key: 'vp9_video', expect: 'fail',
+    detail: 'must be rejected: no VP9 in 17TV_STANDARD' },
+  { label: 'VP9 + Opus', key: 'vp9', expect: 'fail',
+    detail: 'container/codec rejection, separate from VP9-only' }
 ];
 
 var selected = 0;
 var running = false;
 var lastLog = '';
 var av = null;
+var objectEl = null;
+var pendingAsync = 0;
 
 function esc(text) {
   return String(text === undefined || text === null ? '' : text);
 }
+
+function asyncStart() { pendingAsync += 1; render(); }
+function asyncDone() { pendingAsync = Math.max(0, pendingAsync - 1); render(); }
 
 function add(name, status, detail) {
   var found = false;
@@ -34,7 +43,8 @@ function add(name, status, detail) {
 }
 
 function log() {
-  var payload = { ts: (new Date()).getTime(), results: results, media: media, lastKey: lastLog };
+  var payload = { ts: (new Date()).getTime(), results: results, media: media,
+                  lastKey: lastLog, pendingAsync: pendingAsync };
   try { console.log('PROBE ' + JSON.stringify(payload)); } catch (e) {}
 }
 
@@ -92,15 +102,26 @@ function request(method, url, onOk, onErr) {
 }
 
 function testPlatform() {
+  var hasAv = !!(window.webapis && webapis.avplay);
   var version = 'n/a';
-  try { version = webapis.avplay.getVersion(); } catch (e) { version = 'error: ' + e; }
-  add('AVPlay version', version === 'n/a' ? 'FAIL' : 'PASS', version);
+  if (hasAv) {
+    try { version = webapis.avplay.getVersion(); }
+    catch (e) { version = 'error: ' + e; }
+  }
+  var versionOk = hasAv && version && version !== 'n/a' &&
+                  String(version).indexOf('error') !== 0;
+  add('AVPlay version', versionOk ? 'PASS' : 'FAIL',
+      hasAv ? String(version) : 'webapis.avplay is missing');
 
-  try {
-    var info = webapis.avplay.getCodecInfo();
-    add('AVPlay codec info', 'PASS', JSON.stringify(info).slice(0, 180));
-  } catch (e) {
-    add('AVPlay codec info', 'SKIP', 'not supported: ' + e);
+  if (hasAv) {
+    try {
+      var info = webapis.avplay.getCodecInfo();
+      add('AVPlay codec info', 'PASS', JSON.stringify(info).slice(0, 180));
+    } catch (e) {
+      add('AVPlay codec info', 'SKIP', 'not available: ' + e);
+    }
+  } else {
+    add('AVPlay codec info', 'SKIP', 'webapis.avplay is missing');
   }
 
   add('Promise', typeof Promise !== 'undefined' ? 'PASS' : 'FAIL', typeof Promise);
@@ -123,24 +144,44 @@ function testPlatform() {
   add('CSS flex', flex ? 'PASS' : 'FAIL', 'expected supported');
   add('CSS flex gap', gap ? 'FAIL' : 'PASS', 'expected unsupported');
 
+  asyncStart();
   request('GET', ProbeConfig.hub + '/api/v1/health', function (text) {
     var health = null;
     try { health = JSON.parse(text); } catch (e) {}
     add('Hub health', health && health.ok ? 'PASS' : 'FAIL',
-      health ? ('yt-dlp: ' + (health.yt_dlp || 'нет') + ', POT: ' + (health.pot ? 'да' : 'нет')) : text.slice(0, 120));
+      health ? ('ready: ' + (health.ready ? 'yes' : 'no') +
+                ', yt-dlp: ' + (health.yt_dlp || 'нет') +
+                ', POT: ' + (health.pot ? 'да' : 'нет')) : text.slice(0, 120));
+    asyncDone();
   }, function (err) {
     add('Hub health', 'FAIL', err);
+    asyncDone();
   });
 
   if (ProbeConfig.https) {
+    asyncStart();
     request('GET', ProbeConfig.https + '/api/v1/health', function () {
-      add('TLS handshake', 'PASS', 'https ok');
+      add('TLS handshake', ProbeConfig.httpsExpectFail ? 'FAIL' : 'PASS',
+          ProbeConfig.httpsExpectFail ? 'unexpected success' : 'https ok; cipher not verified');
+      asyncDone();
     }, function (err) {
-      add('TLS handshake', 'FAIL', err);
+      add('TLS handshake', ProbeConfig.httpsExpectFail ? 'PASS' : 'FAIL', err);
+      asyncDone();
     });
   } else {
     add('TLS handshake', 'SKIP', 'set ProbeConfig.https');
   }
+}
+
+function ensureObject() {
+  var host = document.getElementById('video');
+  if (objectEl || !host) return;
+  objectEl = document.createElement('object');
+  objectEl.setAttribute('type', 'application/avplayer');
+  objectEl.id = 'av-player';
+  objectEl.style.width = '620px';
+  objectEl.style.height = '349px';
+  host.appendChild(objectEl);
 }
 
 function stopPlayer() {
@@ -150,11 +191,22 @@ function stopPlayer() {
 }
 
 function playMedia(item, done) {
+  if (!window.webapis || !webapis.avplay) {
+    add('playback: ' + item.label, 'SKIP', 'AVPlay is not available');
+    if (done) done();
+    return;
+  }
+  ensureObject();
   var url = ProbeConfig.hub + ProbeConfig[item.key];
   var startedAt = (new Date()).getTime();
-  var advanced = false;
+  var bufferingDone = false;
+  var maxMs = 0;
   var errored = false;
   var finished = false;
+  var seekRequested = false;
+  var seekOk = false;
+  var trackCount = 0;
+  var tracksRead = false;
 
   stopPlayer();
   try {
@@ -162,8 +214,26 @@ function playMedia(item, done) {
     av.open(url);
     av.setListener({
       onbufferingstart: function () {},
-      onbufferingcomplete: function () {},
-      oncurrentplaytime: function (ms) { if (ms > 500) advanced = true; },
+      onbufferingcomplete: function () { bufferingDone = true; },
+      oncurrentplaytime: function (ms) {
+        if (ms > maxMs) maxMs = ms;
+        if (item.tracks && !tracksRead && ms > 1000) {
+          tracksRead = true;
+          try {
+            var all = av.getTotalTrackInfo() || [];
+            for (var i = 0; i < all.length; i++) {
+              if (all[i].type === 'AUDIO') trackCount += 1;
+            }
+          } catch (e) { trackCount = 0; }
+        }
+        if (item.seekTo && !seekRequested && ms > 800) {
+          seekRequested = true;
+          try {
+            av.seekTo(item.seekTo, function () { seekOk = true; },
+                      function () { seekOk = false; });
+          } catch (e) { seekOk = false; }
+        }
+      },
       onstreamcompleted: function () { finish('completed'); },
       onerror: function (type) { errored = true; finish('error ' + type); },
       onevent: function () {},
@@ -183,7 +253,7 @@ function playMedia(item, done) {
     finish('open failed ' + e);
   }
 
-  var timer = setTimeout(function () { finish('timeout'); }, 9000);
+  var timer = setTimeout(function () { finish('timeout'); }, 15000);
 
   function finish(reason) {
     if (finished) return;
@@ -191,31 +261,39 @@ function playMedia(item, done) {
     clearTimeout(timer);
     var elapsed = (new Date()).getTime() - startedAt;
     var ok;
-    if (item.expect === 'ok') ok = advanced && !errored;
-    else ok = errored;
-    add('playback: ' + item.label, ok ? 'PASS' : 'FAIL',
-      reason + ', ' + elapsed + ' ms, position advanced: ' + (advanced ? 'yes' : 'no'));
+    if (item.expect === 'ok') {
+      ok = !errored && bufferingDone && maxMs >= (item.minMs || 3000);
+      if (item.seekTo) ok = ok && seekOk && maxMs >= item.seekTo + 500;
+      if (item.tracks) ok = ok && trackCount >= item.tracks;
+    } else {
+      ok = errored;
+    }
+    var detail = reason + ', ' + elapsed + ' ms, max position: ' + maxMs;
+    if (item.tracks) detail += ', AUDIO tracks: ' + trackCount;
+    if (item.seekTo) detail += ', seek ok: ' + (seekOk ? 'yes' : 'no');
+    add('playback: ' + item.label, ok ? 'PASS' : 'FAIL', detail);
     stopPlayer();
     if (done) done();
   }
 }
 
 function runSelected() {
-  if (running) return;
+  if (running || pendingAsync > 0) return;
   var index = selected;
-  if (index >= results.length) {
-    var m = media[index - results.length];
-    running = true;
-    add('playback: ' + m.label, 'SKIP', 'running…');
-    setTimeout(function () {
-      playMedia(m, function () { running = false; });
-    }, 50);
-  }
+  if (index < results.length) return;
+  var item = media[index - results.length];
+  if (!item) return;
+  running = true;
+  add('playback: ' + item.label, 'SKIP', 'running…');
+  setTimeout(function () {
+    playMedia(item, function () { running = false; });
+  }, 50);
 }
 
 function onKey(event) {
   var code = event.keyCode;
   lastLog = code;
+  try { console.log('PROBEKEY ' + code); } catch (e) {}
 
   var total = results.length + media.length;
   if (code === 38) { selected = (selected - 1 + total) % total; render(); }
@@ -226,7 +304,8 @@ function onKey(event) {
   }
 
   var keys = document.getElementById('keys');
-  if (keys) keys.textContent = 'keydown: ' + code + ' · selected: ' + selected;
+  if (keys) keys.textContent = 'keydown: ' + code + ' · selected: ' + selected +
+                               ' · pending: ' + pendingAsync;
   event.preventDefault();
   return false;
 }

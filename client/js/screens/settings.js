@@ -43,7 +43,12 @@ Koka.Router.add('settings', (function () {
 
   function checkHealth() {
     Koka.Api.health(function (h) {
-      var text = 'OK · yt-dlp: ' + (h.yt_dlp || 'нет') + ' · POT: ' + (h.pot ? 'да' : 'нет');
+      var text;
+      if (h.ready === false) {
+        text = 'Источник не готов: ' + (h.source_error || 'unknown');
+      } else {
+        text = 'OK · yt-dlp: ' + (h.yt_dlp || 'нет') + ' · POT: ' + (h.pot ? 'да' : 'нет');
+      }
       Koka.UI.toast(text, 4000);
     }, function (err) {
       Koka.UI.toast('Хаб недоступен: ' + err.message, 4000);

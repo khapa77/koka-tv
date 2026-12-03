@@ -1,7 +1,7 @@
 [Unit]
 Description=Koka Hub - YouTube resolver and MP4 server
-After=network-online.target
-Wants=network-online.target
+After=network-online.target koka-pot.service
+Wants=network-online.target koka-pot.service
 
 [Service]
 Type=simple
@@ -12,13 +12,17 @@ Environment=KOKA_SOURCE=youtube
 Environment=KOKA_DATA_DIR=/var/lib/koka
 Environment=KOKA_CACHE_DIR=/var/cache/koka
 Environment=KOKA_CACHE_LIMIT_GB=100
+Environment=KOKA_MAX_JOBS=16
+Environment=KOKA_JOB_TIMEOUT_S=900
 Environment=KOKA_HOST=0.0.0.0
 Environment=KOKA_PORT=8080
 Environment=KOKA_POT_URL=http://127.0.0.1:4416
 Environment=KOKA_LOG_LEVEL=INFO
+# Environment=KOKA_VAAPI_DEVICE=/dev/dri/renderD128
 ExecStart=/opt/koka/.venv/bin/python /opt/koka/server/koka_hub.py
 Restart=on-failure
 RestartSec=3
+TimeoutStopSec=30
 
 [Install]
 WantedBy=multi-user.target

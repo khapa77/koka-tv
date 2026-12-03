@@ -47,7 +47,11 @@ CREATE TABLE IF NOT EXISTS cache (
     created_at INTEGER NOT NULL,
     last_access INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS jobs_active_idx ON jobs (video_id, quality, state);
+CREATE INDEX IF NOT EXISTS progress_updated_idx ON progress (updated_at);
 """
+
+ACTIVE_STATES = ("queued", "resolving", "downloading", "muxing", "verifying")
 
 
 class Database:
@@ -131,6 +135,18 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def prune_history(self, keep: int = 500) -> int:
+        """Keep only the newest `keep` progress rows; returns rows deleted."""
+        keep = max(1, int(keep))
+        with self.conn() as db:
+            cur = db.execute(
+                """DELETE FROM progress WHERE video_id NOT IN (
+                       SELECT video_id FROM progress ORDER BY updated_at DESC LIMIT ?
+                   )""",
+                (keep,),
+            )
+            return cur.rowcount or 0
+
     # -- favorites ------------------------------------------------------
     def add_favorite(self, video_id: str) -> None:
         with self.conn() as db:
@@ -190,6 +206,36 @@ class Database:
                 (video_id, quality),
             ).fetchone()
         return dict(row) if row else None
+
+    def count_active_jobs(self) -> int:
+        marks = ",".join("?" * len(ACTIVE_STATES))
+        with self.conn() as db:
+            row = db.execute(
+                "SELECT COUNT(*) AS n FROM jobs WHERE state IN (%s)" % marks,
+                ACTIVE_STATES,
+            ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def fail_stale_jobs(self, error: str = "E_RESTART") -> int:
+        """Mark jobs left in non-terminal states by a previous process as failed."""
+        marks = ",".join("?" * len(ACTIVE_STATES))
+        now = int(time.time())
+        with self.conn() as db:
+            cur = db.execute(
+                "UPDATE jobs SET state='failed', error=?, updated_at=? WHERE state IN (%s)" % marks,
+                (error, now, *ACTIVE_STATES),
+            )
+            return cur.rowcount or 0
+
+    def prune_jobs(self, days: int = 7) -> int:
+        cutoff = int(time.time()) - max(1, int(days)) * 86400
+        with self.conn() as db:
+            cur = db.execute(
+                """DELETE FROM jobs
+                   WHERE state IN ('ready','failed') AND updated_at < ?""",
+                (cutoff,),
+            )
+            return cur.rowcount or 0
 
     # -- cache index ----------------------------------------------------
     def cache_register(self, key: str, path: str, size: int) -> None:

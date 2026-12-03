@@ -98,6 +98,31 @@ Koka.Focus = (function () {
     }
   }
 
+  function index() {
+    for (var i = 0; i < items.length; i++) {
+      if (items[i] === current) return i;
+    }
+    return -1;
+  }
+
+  function focusIndex(i) {
+    if (i >= 0 && i < items.length && visible(items[i])) { set(items[i]); return true; }
+    first();
+    return false;
+  }
+
+  function unregisterWithin(container) {
+    var kept = [];
+    for (var i = 0; i < items.length; i++) {
+      if (container && container.contains(items[i].el)) {
+        if (items[i] === current) current = null;
+      } else {
+        kept.push(items[i]);
+      }
+    }
+    items = kept;
+  }
+
   return {
     register: register,
     reset: reset,
@@ -105,6 +130,9 @@ Koka.Focus = (function () {
     first: first,
     activate: activate,
     focusElement: focusElement,
+    index: index,
+    focusIndex: focusIndex,
+    unregisterWithin: unregisterWithin,
     current: function () { return current; }
   };
 })();

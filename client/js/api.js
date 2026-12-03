@@ -8,12 +8,23 @@ Koka.Api = (function () {
 
   function q(value) { return encodeURIComponent(String(value)); }
 
-  function get(path, ok, err) {
-    Koka.request({ method: 'GET', url: base() + path, ok: ok, error: err });
+  function get(path, ok, err, opts) {
+    opts = opts || {};
+    opts.method = 'GET';
+    opts.url = base() + path;
+    opts.ok = ok;
+    opts.error = err;
+    return Koka.request(opts);
   }
 
-  function send(method, path, body, ok, err) {
-    Koka.request({ method: method, url: base() + path, body: body, ok: ok, error: err });
+  function send(method, path, body, ok, err, opts) {
+    opts = opts || {};
+    opts.method = method;
+    opts.url = base() + path;
+    opts.body = body;
+    opts.ok = ok;
+    opts.error = err;
+    return Koka.request(opts);
   }
 
   return {
@@ -21,25 +32,44 @@ Koka.Api = (function () {
     setBase: function (value) { Koka.store.set('hub', value); },
 
     search: function (query, ok, err) {
-      get('/api/v1/search?q=' + q(query) + '&limit=20', ok, err);
+      return get('/api/v1/search?q=' + q(query) + '&limit=20', ok, err,
+                 { timeout: 45000, retries: 2 });
     },
-    trending: function (ok, err) { get('/api/v1/trending', ok, err); },
-    video: function (id, ok, err) { get('/api/v1/videos/' + q(id), ok, err); },
+    trending: function (ok, err) {
+      return get('/api/v1/trending', ok, err, { timeout: 30000, retries: 2 });
+    },
+    video: function (id, ok, err) {
+      return get('/api/v1/videos/' + q(id), ok, err, { timeout: 45000, retries: 1 });
+    },
     prepare: function (id, quality, ok, err) {
-      send('POST', '/api/v1/videos/' + q(id) + '/prepare', { quality: String(quality) }, ok, err);
+      return send('POST', '/api/v1/videos/' + q(id) + '/prepare',
+                  { quality: String(quality) }, ok, err, { timeout: 20000 });
     },
-    job: function (jobId, ok, err) { get('/api/v1/jobs/' + q(jobId), ok, err); },
+    job: function (jobId, ok, err) {
+      return get('/api/v1/jobs/' + q(jobId), ok, err, { timeout: 8000, retries: 1 });
+    },
 
     progress: function (id, positionMs, durationMs, ok, err) {
-      send('PUT', '/api/v1/progress/' + q(id),
-        { position_ms: Math.floor(positionMs || 0), duration_ms: Math.floor(durationMs || 0) }, ok, err);
+      return send('PUT', '/api/v1/progress/' + q(id),
+                  { position_ms: Math.floor(positionMs || 0), duration_ms: Math.floor(durationMs || 0) },
+                  ok, err, { timeout: 8000 });
     },
 
-    history: function (ok, err) { get('/api/v1/history', ok, err); },
-    favorites: function (ok, err) { get('/api/v1/favorites', ok, err); },
-    addFavorite: function (id, ok, err) { send('PUT', '/api/v1/favorites/' + q(id), null, ok, err); },
-    removeFavorite: function (id, ok, err) { send('DELETE', '/api/v1/favorites/' + q(id), null, ok, err); },
-    health: function (ok, err) { get('/api/v1/health', ok, err); },
+    history: function (ok, err) {
+      return get('/api/v1/history', ok, err, { timeout: 10000, retries: 1 });
+    },
+    favorites: function (ok, err) {
+      return get('/api/v1/favorites', ok, err, { timeout: 10000, retries: 1 });
+    },
+    addFavorite: function (id, ok, err) {
+      return send('PUT', '/api/v1/favorites/' + q(id), null, ok, err, { timeout: 10000 });
+    },
+    removeFavorite: function (id, ok, err) {
+      return send('DELETE', '/api/v1/favorites/' + q(id), null, ok, err, { timeout: 10000 });
+    },
+    health: function (ok, err) {
+      return get('/api/v1/health', ok, err, { timeout: 5000, retries: 1 });
+    },
 
     thumb: function (item) {
       return base() + (item.thumb || ('/api/v1/thumb/' + item.id));

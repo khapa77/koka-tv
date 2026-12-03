@@ -2,7 +2,8 @@ var Koka = window.Koka || {};
 
 /* AVPlay wrapper for Tizen 3.0 (webapis.avplay 1.0).
    Order matters: open -> setListener -> setDisplayRect -> seekTo (IDLE) ->
-   prepareAsync -> play. prepare() would block the UI thread. */
+   prepareAsync -> play.  seekTo is asynchronous: prepareAsync starts only
+   after its callback (or a short fallback), as Samsung requires. */
 Koka.Player = (function () {
   var av = null;
   var objectEl = null;
@@ -14,6 +15,9 @@ Koka.Player = (function () {
   var retries = 0;
   var hooks = {};
   var watchdog = null;
+  var retryTimer = null;
+  var retryResetTimer = null;
+  var generation = 0;
 
   function now() { return (new Date()).getTime(); }
 
@@ -35,24 +39,41 @@ Koka.Player = (function () {
     layer.appendChild(objectEl);
   }
 
-  function listen() {
+  function clearRetry() {
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+  }
+
+  function clearReset() {
+    if (retryResetTimer) { clearTimeout(retryResetTimer); retryResetTimer = null; }
+  }
+
+  function listen(gen) {
     api().setListener({
-      onbufferingstart: function () { if (hooks.buffering) hooks.buffering(true); },
-      onbufferingcomplete: function () { if (hooks.buffering) hooks.buffering(false); },
+      onbufferingstart: function () {
+        if (gen !== generation) return;
+        if (hooks.buffering) hooks.buffering(true);
+      },
+      onbufferingcomplete: function () {
+        if (gen !== generation) return;
+        if (hooks.buffering) hooks.buffering(false);
+      },
       oncurrentplaytime: function (ms) {
+        if (gen !== generation) return;
         lastTick = now();
         position = ms;
         if (hooks.time) hooks.time(ms);
       },
       onstreamcompleted: function () {
+        if (gen !== generation) return;
         try { api().stop(); } catch (e) {}
         state = 'IDLE';
         stopWatchdog();
         if (hooks.ended) hooks.ended();
       },
       onerror: function (type) {
+        if (gen !== generation) return;
         if (hooks.error) hooks.error(type);
-        recover('onerror');
+        recover(gen, 'onerror');
       },
       onevent: function () {},
       onsubtitlechange: function () {},
@@ -60,12 +81,12 @@ Koka.Player = (function () {
     });
   }
 
-  function startWatchdog() {
+  function startWatchdog(gen) {
     stopWatchdog();
     lastTick = now();
     watchdog = setInterval(function () {
-      if (state !== 'PLAYING') return;
-      if (now() - lastTick > 15000) recover('stall');
+      if (gen !== generation || state !== 'PLAYING') return;
+      if (now() - lastTick > 15000) recover(gen, 'stall');
     }, 5000);
   }
 
@@ -73,11 +94,22 @@ Koka.Player = (function () {
     if (watchdog) { clearInterval(watchdog); watchdog = null; }
   }
 
+  function scheduleRetryReset(gen) {
+    clearReset();
+    retryResetTimer = setTimeout(function () {
+      if (gen === generation) retries = 0;
+    }, 30000);
+  }
+
   function open(u, startMs, newHooks) {
     doOpen(u, startMs, newHooks, false);
   }
 
   function doOpen(u, startMs, newHooks, keepRetries) {
+    var gen = ++generation;
+    clearRetry();
+    clearReset();
+    stopWatchdog();
     hooks = newHooks || {};
     url = u;
     position = startMs || 0;
@@ -93,29 +125,71 @@ Koka.Player = (function () {
     state = 'NONE';
 
     api().open(url);                 /* -> IDLE */
-    listen();
+    listen(gen);
     api().setDisplayRect(0, 0, 1920, 1080);
     try { api().setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX'); } catch (e) {}
-    if (position > 0) {
-      try { api().seekTo(position); } catch (e) {}   /* IDLE: start offset */
-    }
 
     state = 'IDLE';
-    api().prepareAsync(function () {
-      state = 'READY';
-      try { duration = api().getDuration(); } catch (e) { duration = 0; }
-      api().play();
-      state = 'PLAYING';
-      startWatchdog();
-      if (hooks.ready) hooks.ready(duration);
-    }, function (err) {
-      state = 'IDLE';
-      if (hooks.error) hooks.error(err);
-      recover('prepare');
-    });
+    var started = false;
+    var prepareTimer = null;
+
+    function startPrepare() {
+      if (started || gen !== generation) return;
+      started = true;
+      prepareTimer = setTimeout(function () {
+        if (gen === generation && state !== 'PLAYING') recover(gen, 'prepare-timeout');
+      }, 20000);
+      api().prepareAsync(function () {
+        if (gen !== generation) return;
+        clearTimeout(prepareTimer);
+        state = 'READY';
+        try { duration = api().getDuration(); } catch (e) { duration = 0; }
+        try {
+          api().play();
+        } catch (e) {
+          state = 'IDLE';
+          if (hooks.fatal) hooks.fatal('play failed: ' + e);
+          return;
+        }
+        state = 'PLAYING';
+        startWatchdog(gen);
+        scheduleRetryReset(gen);
+        if (hooks.ready) hooks.ready(duration);
+      }, function (err) {
+        if (gen !== generation) return;
+        clearTimeout(prepareTimer);
+        state = 'IDLE';
+        if (hooks.error) hooks.error(err);
+        recover(gen, 'prepare');
+      });
+    }
+
+    if (position > 0) {
+      /* Samsung: do not call another API until seekTo's callback fires. */
+      var fallback = setTimeout(function () {
+        if (gen === generation) startPrepare();
+      }, 2500);
+      try {
+        api().seekTo(position, function () {
+          if (gen !== generation) return;
+          clearTimeout(fallback);
+          startPrepare();
+        }, function () {
+          if (gen !== generation) return;
+          clearTimeout(fallback);
+          startPrepare();
+        });
+      } catch (e) {
+        clearTimeout(fallback);
+        startPrepare();
+      }
+    } else {
+      startPrepare();
+    }
   }
 
-  function recover(reason) {
+  function recover(gen, reason) {
+    if (gen !== generation) return;
     if (retries >= 3) {
       stopWatchdog();
       if (hooks.fatal) hooks.fatal(reason);
@@ -124,7 +198,12 @@ Koka.Player = (function () {
     retries += 1;
     var at = position || 0;
     if (hooks.recovering) hooks.recovering(retries);
-    setTimeout(function () { doOpen(url, at, hooks, true); }, 1000 * retries);
+    clearRetry();
+    retryTimer = setTimeout(function () {
+      retryTimer = null;
+      if (gen !== generation) return;
+      doOpen(url, at, hooks, true);
+    }, 1000 * retries);
   }
 
   function pause() {
@@ -134,7 +213,12 @@ Koka.Player = (function () {
 
   function resume() {
     if (state !== 'PAUSED') return;
-    try { api().play(); state = 'PLAYING'; lastTick = now(); } catch (e) {}
+    try {
+      api().play();
+      state = 'PLAYING';
+      lastTick = now();
+      scheduleRetryReset(generation);
+    } catch (e) {}
   }
 
   function toggle() {
@@ -145,7 +229,9 @@ Koka.Player = (function () {
   function seek(ms) {
     if (!api()) return;
     var target = Math.max(0, Math.min(ms, duration > 0 ? duration - 1000 : ms));
-    try { api().seekTo(target); position = target; } catch (e) {}
+    try {
+      api().seekTo(target, function () { position = target; }, function () {});
+    } catch (e) {}
   }
 
   function seekBy(delta) {
@@ -163,6 +249,9 @@ Koka.Player = (function () {
   }
 
   function stop() {
+    generation += 1;
+    clearRetry();
+    clearReset();
     stopWatchdog();
     if (!api()) return;
     try { api().stop(); } catch (e) {}
@@ -171,13 +260,19 @@ Koka.Player = (function () {
   }
 
   function dispose() {
-    stop();
-    if (!api()) return;
-    try { api().close(); } catch (e) {}
+    generation += 1;
+    clearRetry();
+    clearReset();
+    stopWatchdog();
+    if (api()) {
+      try { api().stop(); } catch (e) {}
+      try { api().close(); } catch (e) {}
+    }
     state = 'NONE';
+    position = 0;
+    duration = 0;
     if (objectEl && objectEl.parentNode) objectEl.parentNode.removeChild(objectEl);
     objectEl = null;
-    if (hooks.ended) hooks.ended = null;
     hooks = {};
   }
 

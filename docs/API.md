@@ -7,14 +7,14 @@
 
 | Метод | Путь | Назначение |
 |---|---|---|
-| GET | `/api/v1/health` | версии, POT, кэш, диск |
+| GET | `/api/v1/health` | версии, POT, готовность источника, кэш, диск |
 | GET | `/api/v1/search?q=&limit=` | поиск (limit 1..30) |
 | GET | `/api/v1/trending?limit=` | тренды (может быть пусто) |
 | GET | `/api/v1/videos/{id}` | метаданные, качества, прогресс, избранное |
 | POST | `/api/v1/videos/{id}/prepare` | создать job |
 | GET | `/api/v1/jobs/{job_id}` | состояние job |
 | GET/HEAD | `/media/{id}/{quality}.mp4` | медиа, Range/206 |
-| GET | `/api/v1/thumb/{id}` | постер 320×180 JPEG |
+| GET | `/api/v1/thumb/{id}?w=320` | постер 320×180 JPEG |
 | PUT | `/api/v1/progress/{id}` | сохранить позицию |
 | GET | `/api/v1/history?limit=` | история |
 | GET | `/api/v1/favorites` | избранное |
@@ -60,28 +60,41 @@
 Если файл уже в кэше:
 
 ```json
-{"job_id": "cached-1080", "state": "ready",
- "url": "/media/dQw4w9WgXcQ/1080.mp4"}
+{"job_id": "cached-720", "state": "ready", "quality": "720",
+ "url": "/media/dQw4w9WgXcQ/720.mp4"}
 ```
+
+Важно: `quality` в ответе и в URL — фактически произведённая высота, а не
+запрошенная. Если для 1080p нет формата, сервер отдаст 720p и клиент увидит
+это в `quality`/`url`.
 
 `GET /api/v1/jobs/{job_id}`:
 
 ```json
 {"id": "6f1c2a9b0d31", "video_id": "dQw4w9WgXcQ", "quality": "1080",
  "state": "downloading", "progress": 0.42, "eta_s": null, "error": null,
- "path": null, "url": null}
+ "url": null}
 ```
 
-Состояния: `queued`, `resolving`, `downloading`, `verifying`, `ready`, `failed`.
+Абсолютный путь к файлу в ответе не публикуется.
+
+Состояния: `queued`, `resolving`, `downloading`, `muxing`, `verifying`, `ready`, `failed`.
 
 Коды ошибок: `E_SOURCE`, `E_AUTH`, `E_NO_FORMAT`, `E_DL`, `E_MUX`, `E_PROBE`,
-`E_TRANSCODE`, `E_DISK`, `E_TIMEOUT`, `E_INTERNAL`, `E_NOT_READY`, `E_QUALITY`.
+`E_TRANSCODE`, `E_DISK`, `E_TIMEOUT`, `E_INTERNAL`, `E_NOT_READY`, `E_QUALITY`,
+`E_BUSY`, `E_MISSING`, `E_NO_YTDLP`, `E_REQUEST`.
 
 `PUT /api/v1/progress/{id}`:
 
 ```json
 {"position_ms": 42000, "duration_ms": 213000}
 ```
+
+Пара `(0, 0)` игнорируется: ранний Back до начала воспроизведения не стирает
+сохранённую позицию. Для сброса нужно явно передать ненулевую позицию/длительность.
+
+`GET /api/v1/health` дополнительно возвращает `ready` и `source_error`:
+`ready=false` означает, что источник (yt-dlp) не готов, хотя процесс жив.
 
 `GET /api/v1/history`:
 

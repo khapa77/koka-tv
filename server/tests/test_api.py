@@ -126,7 +126,7 @@ class ApiTest(unittest.TestCase):
         response = self.client.post("/api/v1/videos/stub1/prepare", json={"quality": "9000"})
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["error"]["code"], "E_QUALITY")
-        self.assertEqual(self.client.get("/api/v1/videos/unknown").status_code, 502)
+        self.assertEqual(self.client.get("/api/v1/videos/unknown").status_code, 404)
 
     def test_progress_history_favorites(self):
         self.client.put("/api/v1/progress/stub1",
@@ -140,6 +140,70 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(len(favorites), 1)
         self.assertEqual(self.client.delete("/api/v1/favorites/stub1").json()["favorite"], False)
         self.assertEqual(len(self.client.get("/api/v1/favorites").json()["items"]), 0)
+
+    def test_progress_zero_does_not_erase_resume(self):
+        self.client.put("/api/v1/progress/stub3",
+                        json={"position_ms": 5000, "duration_ms": 10000})
+        response = self.client.put("/api/v1/progress/stub3",
+                                   json={"position_ms": 0, "duration_ms": 0})
+        self.assertEqual(response.status_code, 200)
+        items = self.client.get("/api/v1/history").json()["items"]
+        row = [x for x in items if x["id"] == "stub3"][0]
+        self.assertEqual(row["position_ms"], 5000)
+        self.assertAlmostEqual(row["fraction"], 0.5, places=2)
+
+    def test_favorites_reject_bad_video_id(self):
+        response = self.client.put("/api/v1/favorites/bad%20id")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"]["code"], "E_ID")
+
+    def test_media_etag_survives_lru_touch(self):
+        response = self.client.post("/api/v1/videos/stub3/prepare",
+                                    json={"quality": "1080"})
+        payload = response.json()
+        if payload.get("state") != "ready":
+            job_id = payload["job_id"]
+            deadline = time.time() + 60
+            while time.time() < deadline:
+                job = self.client.get("/api/v1/jobs/%s" % job_id).json()
+                if job.get("state") in ("ready", "failed"):
+                    break
+                time.sleep(0.2)
+            self.assertEqual(job.get("state"), "ready", job)
+
+        first = self.client.head("/media/stub3/1080.mp4")
+        etag = first.headers["etag"]
+        time.sleep(1.1)
+        second = self.client.head("/media/stub3/1080.mp4")
+        self.assertEqual(second.headers["etag"], etag)
+
+        partial = self.client.get("/media/stub3/1080.mp4",
+                                  headers={"Range": "bytes=0-99", "If-Range": etag})
+        self.assertEqual(partial.status_code, 206)
+        self.assertEqual(len(partial.content), 100)
+
+    def test_job_does_not_expose_filesystem_path(self):
+        response = self.client.post("/api/v1/videos/stub2/prepare",
+                                    json={"quality": "720"})
+        payload = response.json()
+        if payload.get("state") != "ready":
+            job_id = payload["job_id"]
+            deadline = time.time() + 60
+            while time.time() < deadline:
+                job = self.client.get("/api/v1/jobs/%s" % job_id).json()
+                if job.get("state") in ("ready", "failed"):
+                    break
+                time.sleep(0.2)
+        else:
+            job = payload
+        self.assertEqual(job.get("state"), "ready", job)
+        self.assertNotIn("path", job)
+
+    def test_health_reports_source_readiness(self):
+        payload = self.client.get("/api/v1/health").json()
+        self.assertIn("ready", payload)
+        self.assertTrue(payload["ready"])
+        self.assertIsNone(payload["source_error"])
 
     def test_thumb_placeholder(self):
         response = self.client.get("/api/v1/thumb/stub1")

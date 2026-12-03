@@ -4,7 +4,7 @@ from __future__ import annotations
 import glob
 import os
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from . import media
 from .select import qualities_from_info, select_formats
@@ -75,29 +75,34 @@ class StubSource:
                 return meta
         raise SourceError("E_SOURCE", "unknown stub video")
 
-    def prepare(self, video_id: str, quality: str, workdir: str, progress) -> Prepared:
+    def prepare(self, video_id: str, quality: str, workdir: str, progress,
+                cancel=None) -> Prepared:
         meta = self.video(video_id)
         if not self.fixture or not os.path.isfile(self.fixture):
             raise SourceError("E_SOURCE", "stub fixture missing: %s" % self.fixture)
+        if cancel is not None and cancel.is_set():
+            raise media.Cancelled("job cancelled")
         progress(0.1)
         src = os.path.join(workdir, "in.mp4")
         shutil.copyfile(self.fixture, src)
         progress(0.5)
         out = os.path.join(workdir, "out.mp4")
-        media.remux(src, out)
+        media.remux(src, out, cancel=cancel)
         progress(0.9)
-        media.verify_mp4(out)
+        media.verify_mp4(out, cancel=cancel)
         return Prepared(path=out, meta=meta, quality=str(quality), height=int(quality), fps=30)
 
 
 class YouTubeSource:
     def __init__(self, clients: str, max_height: int = 1080, max_fps: int = 30,
-                 ffmpeg_bin: str = "ffmpeg", ffprobe_bin: str = "ffprobe"):
+                 ffmpeg_bin: str = "ffmpeg", ffprobe_bin: str = "ffprobe",
+                 vaapi_device: str = ""):
         self.clients = [c.strip() for c in clients.split(",") if c.strip()]
         self.max_height = max_height
         self.max_fps = max_fps
         self.ffmpeg = ffmpeg_bin
         self.ffprobe = ffprobe_bin
+        self.vaapi_device = vaapi_device
 
     # -- yt-dlp helpers -------------------------------------------------
     def _opts(self, client: str, **extra) -> dict:
@@ -120,17 +125,27 @@ class YouTubeSource:
         try:
             from yt_dlp import YoutubeDL
         except ImportError as exc:
-            raise SourceError("E_NO_YTDLP", "yt-dlp is not installed", True) from exc
+            raise SourceError("E_NO_YTDLP", "yt-dlp is not installed", False) from exc
         return YoutubeDL(opts)
 
     @staticmethod
     def _map_error(exc: Exception) -> SourceError:
+        if isinstance(exc, SourceError):
+            return exc
         text = str(exc)
         low = text.lower()
+        if "not installed" in low or "no module named 'yt_dlp'" in low or "no module named yt_dlp" in low:
+            return SourceError("E_NO_YTDLP", text[-300:], False)
+        if "no space left" in low or "disk full" in low:
+            return SourceError("E_DISK", text[-300:], False)
+        if "timed out" in low or "timeout" in low or "read operation timed out" in low:
+            return SourceError("E_TIMEOUT", text[-300:], True)
+        if "requested format is not available" in low or "no video formats" in low:
+            return SourceError("E_NO_FORMAT", text[-300:], False)
         if "403" in text or "sign in" in low or "po token" in low or "not a bot" in low:
             return SourceError("E_AUTH", text[-300:], True)
         if "unavailable" in low or "private video" in low or "removed" in low:
-            return SourceError("E_SOURCE", text[-300:])
+            return SourceError("E_SOURCE", text[-300:], False)
         return SourceError("E_DL", text[-300:], True)
 
     def _extract_one(self, url: str, client: str) -> dict:
@@ -144,7 +159,7 @@ class YouTubeSource:
                 return self._extract_one(url, client), client
             except Exception as exc:  # yt-dlp raises DownloadError and friends
                 last = self._map_error(exc)
-                if last.code not in ("E_AUTH", "E_DL"):
+                if last.code not in ("E_AUTH", "E_DL", "E_TIMEOUT"):
                     raise last
         raise last or SourceError("E_DL", "no yt-dlp clients configured")
 
@@ -163,20 +178,21 @@ class YouTubeSource:
                 return [_entry_to_item(e) for e in entries if e.get("id")]
             except Exception as exc:
                 last = self._map_error(exc)
-                if last.code not in ("E_AUTH", "E_DL"):
+                if last.code not in ("E_AUTH", "E_DL", "E_TIMEOUT"):
                     raise last
         raise last or SourceError("E_DL", "no yt-dlp clients configured")
 
     def trending(self, limit: int = 20) -> list[dict]:
+        last: SourceError | None = None
         for client in self.clients:
             try:
                 with self._ydl(self._opts(client, extract_flat=True)) as ydl:
                     info = ydl.extract_info("https://www.youtube.com/feed/trending", download=False)
                 entries = (info or {}).get("entries") or []
                 return [_entry_to_item(e) for e in entries[:limit] if e.get("id")]
-            except Exception:
-                continue
-        return []
+            except Exception as exc:
+                last = self._map_error(exc)
+        raise last or SourceError("E_DL", "no yt-dlp clients configured")
 
     def video(self, video_id: str) -> dict:
         info = self._extract("https://www.youtube.com/watch?v=%s" % video_id)
@@ -203,17 +219,18 @@ class YouTubeSource:
             ]
         return meta
 
-    def prepare(self, video_id: str, quality: str, workdir: str, progress) -> Prepared:
+    def prepare(self, video_id: str, quality: str, workdir: str, progress,
+                cancel=None) -> Prepared:
         url = "https://www.youtube.com/watch?v=%s" % video_id
-        info, client = self._extract_with_client(url)
         quality_int = int(quality)
-        selection = select_formats(info, min(quality_int, self.max_height), self.max_fps)
+        target_height = min(quality_int, self.max_height)
 
-        format_spec = selection.video["format_id"]
-        if selection.audio:
-            format_spec += "+" + selection.audio["format_id"]
+        def check_cancel() -> None:
+            if cancel is not None and cancel.is_set():
+                raise media.Cancelled("job cancelled")
 
         def hook(data):
+            check_cancel()
             if data.get("status") == "downloading":
                 total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
                 done = data.get("downloaded_bytes") or 0
@@ -222,12 +239,42 @@ class YouTubeSource:
             elif data.get("status") == "finished":
                 progress(0.88)
 
+        def cleanup_partials() -> None:
+            for partial in glob.glob(os.path.join(workdir, "in.*")):
+                try:
+                    os.unlink(partial)
+                except OSError:
+                    pass
+
         outtmpl = os.path.join(workdir, "in.%(ext)s")
-        order = [client] + [c for c in self.clients if c != client]
         last: SourceError | None = None
-        for attempt in order:
+        info = None
+        selection = None
+
+        # Each client exposes a different format catalogue. The old code kept
+        # format IDs from the first client while retrying with the next one,
+        # which fails with "Requested format is not available". Re-extract and
+        # re-select for every client.
+        for client in self.clients:
+            check_cancel()
+            try:
+                info = self._extract_one(url, client)
+            except Exception as exc:
+                last = self._map_error(exc)
+                if last.code in ("E_AUTH", "E_DL", "E_TIMEOUT"):
+                    continue
+                raise last
+            try:
+                selection = select_formats(info, target_height, self.max_fps)
+            except ValueError:
+                last = SourceError("E_NO_FORMAT", "no usable format in %s" % client)
+                continue
+
+            format_spec = selection.video["format_id"]
+            if selection.audio:
+                format_spec += "+" + selection.audio["format_id"]
             opts = self._opts(
-                attempt,
+                client,
                 format=format_spec,
                 outtmpl=outtmpl,
                 merge_output_format="mp4",
@@ -241,15 +288,14 @@ class YouTubeSource:
                 break
             except Exception as exc:
                 last = self._map_error(exc)
-                if last.code not in ("E_AUTH", "E_DL"):
+                cleanup_partials()
+                if last.code not in ("E_AUTH", "E_DL", "E_TIMEOUT"):
                     raise last
-                for partial in glob.glob(os.path.join(workdir, "in.*")):
-                    try:
-                        os.unlink(partial)
-                    except OSError:
-                        pass
+
         if last is not None:
             raise last
+        if info is None or selection is None:
+            raise SourceError("E_DL", "download produced no selection", True)
 
         candidates = [
             p for p in glob.glob(os.path.join(workdir, "in.*"))
@@ -261,17 +307,25 @@ class YouTubeSource:
 
         out = os.path.join(workdir, "out.mp4")
         progress(0.9)
+        check_cancel()
         if selection.transcode or not src.endswith(".mp4"):
-            media.transcode(src, out, self.ffmpeg)
+            media.transcode(src, out, self.ffmpeg,
+                            vaapi_device=self.vaapi_device, cancel=cancel)
         else:
-            media.remux(src, out, self.ffmpeg)
+            try:
+                media.remux(src, out, self.ffmpeg, cancel=cancel)
+            except media.MediaError as exc:
+                if exc.code != "E_MUX":
+                    raise
+                media.transcode(src, out, self.ffmpeg,
+                                vaapi_device=self.vaapi_device, cancel=cancel)
         progress(0.97)
-        media.verify_mp4(out, self.ffprobe)
+        media.verify_mp4(out, self.ffprobe, cancel=cancel)
 
         return Prepared(
             path=out,
             meta=self._meta(info),
-            quality=str(quality_int),
+            quality=str(selection.height),
             height=selection.height,
             fps=selection.fps,
             transcode=selection.transcode,

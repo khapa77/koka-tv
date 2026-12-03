@@ -19,11 +19,35 @@ Koka.UI = (function () {
     return head;
   }
 
+  var thumbQueue = [];
+  var thumbActive = 0;
+  var THUMB_MAX = 4;
+
+  function thumbDone() {
+    thumbActive -= 1;
+    if (thumbActive < 0) thumbActive = 0;
+    pumpThumbs();
+  }
+
+  function pumpThumbs() {
+    while (thumbActive < THUMB_MAX && thumbQueue.length) {
+      var job = thumbQueue.shift();
+      var img = job.img;
+      thumbActive += 1;
+      img.onload = thumbDone;
+      img.onerror = function () {
+        this.style.visibility = 'hidden';
+        thumbDone();
+      };
+      img.setAttribute('src', job.url);
+    }
+  }
+
   function thumb(item) {
     var img = document.createElement('img');
     img.className = 'thumb';
-    img.setAttribute('src', Koka.Api.thumb(item));
-    img.onerror = function () { this.style.visibility = 'hidden'; };
+    thumbQueue.push({ img: img, url: Koka.Api.thumb(item) });
+    pumpThumbs();
     return img;
   }
 

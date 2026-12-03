@@ -6,6 +6,7 @@ Koka.Router.add('search', (function () {
   var query = '';
   var barValue = null;
   var resultsEl = null;
+  var req = null;
 
   function play(item) {
     Koka.Router.go('player', { id: item.id });
@@ -16,17 +17,22 @@ Koka.Router.add('search', (function () {
       value = (value || '').replace(/^\s+|\s+$/g, '');
       if (!value) return;
       query = value;
+      Koka.Router.setParams({ q: query });
       if (barValue) barValue.textContent = value;
       run();
     });
   }
 
   function run() {
+    if (req) { req.abort(); req = null; }
+    Koka.Focus.unregisterWithin(resultsEl);
     Koka.clear(resultsEl);
     resultsEl.appendChild(Koka.UI.status('Поиск…', true));
 
-    Koka.Api.search(query, function (res) {
+    req = Koka.Api.search(query, function (res) {
+      req = null;
       if (!mounted) return;
+      Koka.Focus.unregisterWithin(resultsEl);
       Koka.clear(resultsEl);
       var items = res.items || [];
       if (!items.length) {
@@ -39,7 +45,9 @@ Koka.Router.add('search', (function () {
         if (first[i].className === 'li') { Koka.Focus.focusElement(first[i]); break; }
       }
     }, function (err) {
+      req = null;
       if (!mounted) return;
+      Koka.Focus.unregisterWithin(resultsEl);
       Koka.clear(resultsEl);
       resultsEl.appendChild(Koka.UI.status('Ошибка поиска: ' + err.message, false));
     });
@@ -72,7 +80,10 @@ Koka.Router.add('search', (function () {
     if (query) run();
   }
 
-  function unmount() { mounted = false; }
+  function unmount() {
+    mounted = false;
+    if (req) { req.abort(); req = null; }
+  }
 
   return { mount: mount, unmount: unmount };
 })());

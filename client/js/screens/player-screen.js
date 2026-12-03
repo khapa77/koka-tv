@@ -6,6 +6,7 @@ Koka.Router.add('player', (function () {
   var id = null;
   var video = null;
   var quality = '1080';
+  var activeQuality = '';
   var osd = null;
   var titleEl = null;
   var subEl = null;
@@ -14,14 +15,25 @@ Koka.Router.add('player', (function () {
   var hintEl = null;
   var statusEl = null;
   var timer = null;
+  var pollTimer = null;
   var position = 0;
   var duration = 0;
   var failed = false;
+  var started = false;
+  var gen = 0;
+  var videoReq = null;
+  var prepareReq = null;
+  var jobReq = null;
 
   function urlFor(path) {
     if (!path) return '';
     if (path.indexOf('http://') === 0 || path.indexOf('https://') === 0) return path;
     return Koka.Api.base() + path;
+  }
+
+  function qualityFromUrl(url) {
+    var match = String(url || '').match(/\/(\d+)\.mp4(?:\?|$)/);
+    return match ? match[1] : '';
   }
 
   function startPosition() {
@@ -82,16 +94,17 @@ Koka.Router.add('player', (function () {
     }
   }
 
-  function saveProgress(final) {
-    if (!id) return;
+  function saveProgress() {
+    if (!id || !started) return;
     var pos = Koka.Player.position() || position;
     var dur = Koka.Player.duration() || duration;
+    if (pos <= 0 || dur <= 0) return;
     Koka.Api.progress(id, pos, dur, null, null);
   }
 
   function startTimer() {
     if (timer) clearInterval(timer);
-    timer = setInterval(function () { saveProgress(false); }, 10000);
+    timer = setInterval(function () { saveProgress(); }, 10000);
   }
 
   function stopTimer() {
@@ -99,23 +112,40 @@ Koka.Router.add('player', (function () {
   }
 
   function start(url, at) {
+    var myGen = gen;
+    activeQuality = qualityFromUrl(url) || activeQuality;
     showStatus('Буферизация…', true);
     Koka.Player.open(url, at || 0, {
       ready: function (total) {
+        if (myGen !== gen) return;
         hideStatus();
+        started = true;
         duration = total || duration;
         updateTime(Koka.Player.position() || at, duration);
         startTimer();
       },
-      time: function (ms) { hideStatus(); updateTime(ms, Koka.Player.duration()); },
+      time: function (ms) {
+        if (myGen !== gen) return;
+        started = true;
+        hideStatus();
+        updateTime(ms, Koka.Player.duration());
+      },
       buffering: function (on) {
+        if (myGen !== gen) return;
         if (on) showStatus('Буферизация…', true);
         else hideStatus();
       },
-      recovering: function (n) { showStatus('Восстановление (' + n + '/3)…', true); },
-      fatal: function (reason) { fail('Воспроизведение остановлено: ' + reason); },
+      recovering: function (n) {
+        if (myGen !== gen) return;
+        showStatus('Восстановление (' + n + '/3)…', true);
+      },
+      fatal: function (reason) {
+        if (myGen !== gen) return;
+        fail('Воспроизведение остановлено: ' + reason);
+      },
       ended: function () {
-        saveProgress(true);
+        if (myGen !== gen) return;
+        saveProgress();
         stopTimer();
         Koka.Router.back();
       }
@@ -123,8 +153,10 @@ Koka.Router.add('player', (function () {
   }
 
   function poll(jobId, q, at) {
-    Koka.Api.job(jobId, function (job) {
-      if (!mounted) return;
+    var myGen = gen;
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+    jobReq = Koka.Api.job(jobId, function (job) {
+      if (myGen !== gen || !mounted) return;
       if (job.state === 'ready') {
         var path = job.url || ('/media/' + id + '/' + q + '.mp4');
         start(urlFor(path), at);
@@ -135,30 +167,47 @@ Koka.Router.add('player', (function () {
         return;
       }
       var pct = Math.round((job.progress || 0) * 100);
-      showStatus('Подготовка ' + q + 'p: ' + pct + '%', true);
-      setTimeout(function () { poll(jobId, q, at); }, 1000);
+      var eta = job.eta_s ? (' · ~' + Math.ceil(job.eta_s) + ' с') : '';
+      showStatus('Подготовка ' + q + 'p: ' + pct + '%' + eta, true);
+      pollTimer = setTimeout(function () {
+        pollTimer = null;
+        if (myGen === gen && mounted) poll(jobId, q, at);
+      }, 1000);
     }, function (err) {
+      if (myGen !== gen || !mounted) return;
       fail('Хаб недоступен: ' + err.message);
     });
   }
 
-  function prepare(q, at) {
-    quality = String(q);
-    if (video) {
-      var found = null;
-      for (var i = 0; i < video.qualities.length; i++) {
-        if (String(video.qualities[i].height) === quality) found = video.qualities[i];
-      }
-      if (!found) {
-        quality = String(video.qualities[0].height);
-      }
+  function chooseQuality(target) {
+    if (!video || !video.qualities || !video.qualities.length) return String(target);
+    var chosen = null;
+    var lowest = null;
+    for (var i = 0; i < video.qualities.length; i++) {
+      var item = video.qualities[i];
+      var height = parseInt(item.height, 10) || 0;
+      if (!lowest || height < lowest.height) lowest = item;
+      if (height <= target && (!chosen || height > chosen.height)) chosen = item;
     }
+    if (!chosen) chosen = lowest;
+    return chosen ? String(chosen.height) : String(target);
+  }
+
+  function prepare(q, at) {
+    var myGen = gen;
+    quality = chooseQuality(parseInt(q, 10) || 1080);
+    if (prepareReq) { prepareReq.abort(); prepareReq = null; }
     showStatus('Подготовка ' + quality + 'p…', true);
-    Koka.Api.prepare(id, quality, function (res) {
-      if (!mounted) return;
-      if (res.state === 'ready' && res.url) { start(urlFor(res.url), at); return; }
-      poll(res.job_id, quality, at);
+    prepareReq = Koka.Api.prepare(id, quality, function (res) {
+      if (myGen !== gen || !mounted) return;
+      if (res.state === 'ready' && res.url) {
+        activeQuality = res.quality ? String(res.quality) : activeQuality;
+        start(urlFor(res.url), at);
+        return;
+      }
+      poll(res.job_id, res.quality || quality, at);
     }, function (err) {
+      if (myGen !== gen || !mounted) return;
       fail('Не удалось подготовить видео: ' + err.message);
     });
   }
@@ -173,7 +222,7 @@ Koka.Router.add('player', (function () {
     ], function (opt) {
       if (opt.label === 'Повторить') {
         failed = false;
-        Koka.Router.go('player', { id: id });
+        Koka.Router.replace('player', { id: id });
       } else {
         Koka.Router.back();
       }
@@ -191,7 +240,8 @@ Koka.Router.add('player', (function () {
   }
 
   function changeQuality(q) {
-    var at = Koka.Player.position();
+    var at = Koka.Player.position() || position;
+    started = false;
     Koka.Player.dispose();
     prepare(q, at);
   }
@@ -199,29 +249,54 @@ Koka.Router.add('player', (function () {
   function menu() {
     var opts = [];
     opts.push({ label: Koka.Player.state() === 'PLAYING' ? 'Пауза' : 'Продолжить', action: 'toggle' });
-    opts.push({ label: 'Качество', value: quality + 'p', action: 'quality' });
+    opts.push({ label: 'Качество', value: (activeQuality || quality) + 'p', action: 'quality' });
     var tracks = audioTracks();
-    if (tracks.length > 1) opts.push({ label: 'Звук', value: (tracks[0].extra_info && tracks[0].extra_info.language) || '', action: 'audio' });
+    if (tracks.length > 1) {
+      opts.push({ label: 'Звук',
+                  value: (tracks[0].extra_info && tracks[0].extra_info.language) || '',
+                  action: 'audio' });
+    }
+    opts.push({ label: (video && video.favorite) ? 'Убрать из избранного' : 'В избранное',
+                action: 'favorite' });
     opts.push({ label: 'Выход', action: 'exit' });
 
     Koka.Overlay.show('Меню', opts, function (opt) {
       if (opt.action === 'toggle') { Koka.Player.toggle(); return; }
       if (opt.action === 'exit') { Koka.Router.back(); return; }
+      if (opt.action === 'favorite') {
+        var wasFavorite = !!(video && video.favorite);
+        var done = function () {
+          if (video) video.favorite = !wasFavorite;
+          Koka.UI.toast(wasFavorite ? 'Удалено из избранного' : 'Добавлено в избранное');
+        };
+        var failed = function (err) {
+          Koka.UI.toast('Не удалось: ' + err.message, 3000);
+        };
+        if (wasFavorite) Koka.Api.removeFavorite(id, done, failed);
+        else Koka.Api.addFavorite(id, done, failed);
+        return;
+      }
       if (opt.action === 'quality') {
         var qs = [];
-        for (var i = 0; i < video.qualities.length; i++) {
-          qs.push({ label: video.qualities[i].label, value: video.qualities[i].vcodec, height: video.qualities[i].height });
+        if (video && video.qualities) {
+          for (var i = 0; i < video.qualities.length; i++) {
+            qs.push({ label: video.qualities[i].label,
+                      value: video.qualities[i].vcodec,
+                      height: video.qualities[i].height });
+          }
         }
+        if (!qs.length) return;
         Koka.Overlay.show('Качество', qs, function (pick) {
-          if (String(pick.height) !== quality) changeQuality(pick.height);
+          if (String(pick.height) !== String(activeQuality)) changeQuality(pick.height);
         }, function () {});
         return;
       }
       if (opt.action === 'audio') {
-        var tracks = audioTracks();
         var list = [];
+        var tracks = audioTracks();
         for (var j = 0; j < tracks.length; j++) {
-          list.push({ label: (tracks[j].extra_info && tracks[j].extra_info.language) || ('Дорожка ' + j), index: tracks[j].index });
+          list.push({ label: (tracks[j].extra_info && tracks[j].extra_info.language) || ('Дорожка ' + j),
+                      index: tracks[j].index });
         }
         Koka.Overlay.show('Аудиодорожка', list, function (pick) {
           Koka.Player.selectAudio(pick.index);
@@ -235,15 +310,22 @@ Koka.Router.add('player', (function () {
     if (failed) return false;
     if (code === 10009) { Koka.Router.back(); return true; }
     if (code === 13 || code === 10252) { Koka.Player.toggle(); return true; }
-    if (code === 37) { Koka.Player.seekBy(-10000); return true; }
-    if (code === 39) { Koka.Player.seekBy(10000); return true; }
+    if (code === 19) { Koka.Player.pause(); return true; }          /* MediaPause */
+    if (code === 415) { Koka.Player.resume(); return true; }        /* MediaPlay */
+    if (code === 413) { Koka.Player.stop(); Koka.Router.back(); return true; } /* MediaStop */
+    if (code === 37 || code === 412) { Koka.Player.seekBy(-10000); return true; } /* Left / Rewind */
+    if (code === 39 || code === 417) { Koka.Player.seekBy(10000); return true; } /* Right / FF */
     if (code === 38) { menu(); return true; }
     return false;
   }
 
   function mount(rootEl, params) {
     mounted = true;
+    gen += 1;
+    var myGen = gen;
     failed = false;
+    started = false;
+    activeQuality = '';
     root = rootEl;
     position = 0;
     duration = 0;
@@ -252,8 +334,8 @@ Koka.Router.add('player', (function () {
     buildOsd();
     showStatus('Загрузка…', true);
 
-    Koka.Api.video(id, function (data) {
-      if (!mounted) return;
+    videoReq = Koka.Api.video(id, function (data) {
+      if (myGen !== gen || !mounted) return;
       video = data;
       titleEl.textContent = video.title || '';
       subEl.textContent = video.channel || '';
@@ -264,14 +346,20 @@ Koka.Router.add('player', (function () {
         prepare(quality, startPosition());
       }
     }, function (err) {
+      if (myGen !== gen || !mounted) return;
       fail('Не удалось получить видео: ' + err.message);
     });
   }
 
   function unmount() {
     mounted = false;
+    gen += 1;
+    if (videoReq) { videoReq.abort(); videoReq = null; }
+    if (prepareReq) { prepareReq.abort(); prepareReq = null; }
+    if (jobReq) { jobReq.abort(); jobReq = null; }
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
     stopTimer();
-    saveProgress(true);
+    saveProgress();
     Koka.Player.dispose();
     document.body.classList.remove('player-mode');
   }

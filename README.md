@@ -8,7 +8,8 @@ H.264/AAC MP4, телевизор воспроизводит его через A
 HEVC, VP8 и AAC/AC-3/DD+. Поэтому сервер всегда отдаёт H.264 High@4.1 + AAC-LC;
 VP9/AV1/Opus транскодируются. Подробности и источники — в `ARCHITECTURE.md`.
 
-Статус: M1. Сервер и клиент собраны, серверные тесты проходят. На телевизоре
+Статус: M1.1 — исправлены восстановление jobs, конкурентный prepare, публикация/evict,
+ETag, клиентский роутер/recovery и probe; 38 host-тестов. На телевизоре
 приложение ещё не запускалось: сначала выполняется M0 — probe-WGT (`probe/`,
 `docs/M0_PROBE.md`).
 
@@ -28,7 +29,7 @@ ARCHITECTURE.md    инженерное решение
 
 ```bash
 make fixtures        # сгенерировать тестовые MP4/WebM/HLS через ffmpeg
-make test            # 17 host-тестов: селектор, кэш, API, Range
+make test            # 38 host-тестов: селектор, кэш, API, jobs, контракт
 make dev             # хаб на http://0.0.0.0:8080 (stub-источник)
 ```
 
@@ -79,7 +80,11 @@ TV по умолчанию: `192.168.1.189`, target `UE49M5510`; переопр�
 
 ## Зависимости
 
-Сервер: Python 3.10+, `fastapi`, `uvicorn`, `yt-dlp`, `ffmpeg`.
+Сервер: Python 3.10+, `fastapi>=0.115`, `starlette>=0.39` (Range в FileResponse),
+`uvicorn`, `yt-dlp`, `ffmpeg`.
+Переменные: `KOKA_MAX_JOBS` (16), `KOKA_JOB_TIMEOUT_S` (900),
+`KOKA_VAAPI_DEVICE` (`/dev/dri/renderD128`, пусто — libx264),
+`KOKA_CORS_ORIGINS` (`*` для LAN).
 POT-провайдер: Node.js 22+ (или Deno 2) и пакет `bgutil-ytdlp-pot-provider`.
 Клиент: Tizen Studio CLI + Samsung-сертификат; на самом TV ничего ставить не нужно.
 

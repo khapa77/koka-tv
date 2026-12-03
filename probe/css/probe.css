@@ -25,6 +25,12 @@ html, body {
   border: 1px solid #333;
 }
 
+#video object {
+  display: block;
+  width: 620px;
+  height: 349px;
+}
+
 #list {
   position: absolute; left: 60px; top: 150px;
   width: 1140px;

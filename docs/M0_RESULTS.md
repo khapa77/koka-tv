@@ -21,7 +21,9 @@ IP TV / IP хаба:
 | MP4 1080p AVC | | |
 | MP4 720p AVC | | |
 | HLS fMP4 | | |
-| VP9 WebM (ожидается ошибка) | | |
+| Two audio tracks | | |
+| VP9 video only (ожидается ошибка) | | |
+| VP9 + Opus (ожидается ошибка) | | |
 | Hub health | | |
 | TLS (если задан https) | | |
 

@@ -34,39 +34,79 @@ Koka.store = {
 };
 
 /* XHR wrapper: Chromium M47 has no guaranteed fetch(), so everything goes
-   through XMLHttpRequest with a timeout and a single error shape. */
+   through XMLHttpRequest.  GET calls may retry network errors and 5xx, and
+   the handle can be aborted when a screen goes away. */
 Koka.request = function (opts) {
-  var xhr = new XMLHttpRequest();
-  var done = false;
+  var attempt = 0;
+  var retries = opts.retries || 0;
+  var settled = false;
+  var aborted = false;
+  var retrying = false;
+  var xhr = null;
 
   function fail(status, code, message) {
-    if (done) return;
-    done = true;
+    if (settled || aborted) return;
+    settled = true;
     if (opts.error) opts.error({ status: status, code: code, message: message });
   }
 
-  xhr.open(opts.method || 'GET', opts.url, true);
-  xhr.timeout = opts.timeout || 10000;
-  if (opts.body !== undefined && opts.body !== null) {
-    xhr.setRequestHeader('Content-Type', 'application/json');
+  function maybeRetry() {
+    if (retrying || attempt >= retries || aborted) return false;
+    retrying = true;
+    attempt += 1;
+    setTimeout(function () {
+      retrying = false;
+      if (!settled && !aborted) send();
+    }, 400 * attempt);
+    return true;
   }
-  xhr.onreadystatechange = function () {
-    if (xhr.readyState !== 4) return;
-    if (xhr.status >= 200 && xhr.status < 300) {
-      var data = null;
-      try { data = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch (e) { data = xhr.responseText; }
-      if (done) return;
-      done = true;
-      if (opts.ok) opts.ok(data);
-    } else {
+
+  function send() {
+    xhr = new XMLHttpRequest();
+    xhr.open(opts.method || 'GET', opts.url, true);
+    /* yt-dlp extraction regularly takes longer than the old 10 s budget. */
+    xhr.timeout = opts.timeout || 30000;
+    if (opts.body !== undefined && opts.body !== null) {
+      xhr.setRequestHeader('Content-Type', 'application/json');
+    }
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4 || settled || aborted) return;
+      if (xhr.status === 0 && retrying) return;
+      if (xhr.status >= 200 && xhr.status < 300) {
+        var data = null;
+        try { data = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch (e) { data = xhr.responseText; }
+        if (settled || aborted) return;
+        settled = true;
+        if (opts.ok) opts.ok(data);
+        return;
+      }
+      var retryable = xhr.status === 0 || xhr.status >= 500;
+      if (retryable && maybeRetry()) return;
       var parsed = null;
       try { parsed = JSON.parse(xhr.responseText); } catch (e) {}
       var code = parsed && parsed.error && parsed.error.code ? parsed.error.code : 'E_HTTP';
       var msg = parsed && parsed.error && parsed.error.message ? parsed.error.message : ('HTTP ' + xhr.status);
       fail(xhr.status, code, msg);
+    };
+    xhr.ontimeout = function () {
+      if (retrying) return;
+      if (maybeRetry()) return;
+      fail(0, 'E_TIMEOUT', 'timeout');
+    };
+    xhr.onerror = function () {
+      if (retrying) return;
+      if (maybeRetry()) return;
+      fail(0, 'E_NET', 'network error');
+    };
+    xhr.send(opts.body !== undefined && opts.body !== null ? JSON.stringify(opts.body) : null);
+  }
+
+  send();
+  return {
+    abort: function () {
+      aborted = true;
+      if (!settled) settled = true;
+      try { if (xhr) xhr.abort(); } catch (e) {}
     }
   };
-  xhr.ontimeout = function () { fail(0, 'E_TIMEOUT', 'timeout'); };
-  xhr.onerror = function () { fail(0, 'E_NET', 'network error'); };
-  xhr.send(opts.body !== undefined && opts.body !== null ? JSON.stringify(opts.body) : null);
 };

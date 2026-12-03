@@ -131,7 +131,8 @@
 | Процессы | systemd units: koka-hub, koka-pot | перезапуск, журнал в journald |
 | Обновления | таймер: `pip install -U yt-dlp` раз в сутки, рестарт hub | YouTube ломает извлечение регулярно |
 
-Python 3.11+, зависимости: fastapi, uvicorn, yt-dlp, httpx, pydantic. Docker не требуется и не рекомендуется: NUC7 и так несёт ffmpeg и POT-провайдер.
+Python 3.10+, зависимости: fastapi, starlette>=0.39 (Range), uvicorn, yt-dlp,
+httpx, pydantic. Docker не требуется и не рекомендуется: NUC7 и так несёт ffmpeg и POT-провайдер.
 
 ### 4.2 Резолвер
 
@@ -139,16 +140,21 @@ Python 3.11+, зависимости: fastapi, uvicorn, yt-dlp, httpx, pydantic.
 
 Шаги:
 
-1. `extract_info(url, download=False)` с цепочкой клиентов. Кэш метаданных 6 ч; отрицательный результат — 10 мин.
+1. `extract_info(url, download=False)` с цепочкой клиентов. Кэш метаданных 6 ч.
 2. Выбор форматов:
-   - видео: `bv*[vcodec^=avc1][height<=1080]`, сортировка по `height, fps, tbr`;
-   - звук: `ba[acodec^=mp4a]`, предпочтение 140;
-   - если AVC нет — берётся лучший VP9/AV1 и включается transcode.
+   - сначала максимальная доступная высота ≤ запрошенной и ≤1080;
+   - при равной высоте предпочитается AVC (без transcode), иначе лучший VP9/AV1
+     и включается transcode;
+   - 60 fps допускается только через transcode с ограничением 30 fps;
+   - звук: `ba[acodec^=mp4a]`, предпочтение 140; Opus → transcode.
 3. Скачивание: `--concurrent-fragments 4`, отдельные файлы video/audio, `--no-playlist`.
 4. Проверка: `ffprobe` — кодек, профиль, уровень, pix_fmt, sample_rate, channels, duration. Файл с несоответствием не публикуется.
-5. Публикация: запись в `tmp/`, `fsync`, атомарный `rename` в `cache/<key>/`, запись в БД.
+5. Публикация: файл готовится в `<cache>/.tmp/` (на той же ФС), `fsync`,
+   атомарный `rename` в `cache/<key>/`, запись в БД.
 
-Ключ кэша: `<video_id>/<vcodec>-<height>-<fps>/<acodec>-<lang>`. Повторный запрос того же ключа идемпотентен: параллельные job'ы на один ключ схлопываются через per-key lock.
+Ключ кэша: `<video_id>/<height>`, где height — **фактически выбранная** высота
+(а не запрошенная). Повторный запрос того же ключа идемпотентен: параллельные
+`prepare` схлопываются блокировкой в `JobManager` (single process).
 
 ### 4.3 Пайплайн и состояния
 
@@ -157,9 +163,9 @@ queued -> resolving -> downloading -> muxing -> verifying -> ready
                  \-> failed(code)  (ретраи 2, затем код)
 ```
 
-Коды ошибок: `E_SOURCE` (удалено/geo), `E_AUTH` (403/PO), `E_NO_FORMAT`, `E_DL`, `E_MUX`, `E_PROBE`, `E_DISK`, `E_TIMEOUT`.
+Коды ошибок: `E_SOURCE` (удалено/geo), `E_AUTH` (403/PO), `E_NO_FORMAT`, `E_DL`, `E_MUX`, `E_PROBE`, `E_DISK`, `E_TIMEOUT`, `E_BUSY` (очередь), `E_MISSING` (файл пропал после ready).
 
-Ретраи: `E_AUTH` — смена клиента и повтор; `E_DL` — повтор с `--retries 3`; `E_MUX` — повтор с transcode; `E_SOURCE` — без ретрая.
+Ретраи: `E_AUTH` — смена клиента с повторным извлечением форматов; `E_DL` — повтор; `E_MUX` — повтор с transcode; `E_SOURCE` — без ретрая.
 
 ### 4.4 Формат отдачи: сравнение
 
@@ -174,7 +180,7 @@ queued -> resolving -> downloading -> muxing -> verifying -> ready
 
 Компенсация задержки A:
 
-- prewarm при фокусе карточки (`GET /api/v1/videos/{id}?prewarm=1`) — подготовка начинается до нажатия OK;
+- prewarm при фокусе карточки (`GET /api/v1/videos/{id}?prewarm=1`) — не реализован в 0.1.1, следующий этап;
 - параллельное скачивание видео и звука, `-c copy` (remux идёт быстрее реального времени на порядок);
 - кэш: повторный запуск — мгновенный;
 - для роликов длиннее 30 мин клиент показывает прогресс подготовки с ETA, а не «чёрный экран».
@@ -215,6 +221,10 @@ ffmpeg -hide_banner -y -vaapi_device /dev/dri/renderD128 \
   -movflags +faststart out.mp4
 ```
 
+VAAPI включается переменной `KOKA_VAAPI_DEVICE=/dev/dri/renderD128`; при ошибке
+ffmpeg автоматически повторяет transcode на libx264. Фильтр всегда ограничивает
+выход 1920×1080 и 30 fps — независимо от исходника.
+
 Ограничения: VP9 10-bit на HD 620 декодируется не всегда; при ошибке VAAPI — откат на libx264. Аудио всегда AAC-LC 48 кГц, stereo (5.1 допускается спецификацией, но для YouTube не требуется).
 
 HLS-вариант (резерв):
@@ -245,10 +255,10 @@ ffmpeg -hide_banner -y -i in.mp4 -c copy \
 
 ### 4.6 Кэш и диск
 
-- Каталог: `/var/cache/koka/media/<key>/`.
+- Каталог: `/var/cache/koka/<video_id>/<height>.mp4` (временные файлы — `/var/cache/koka/.tmp/`).
 - Лимит: 100 ГБ по умолчанию (настраивается). 1080p AVC ≈ 1,6 ГБ/ч, 720p ≈ 0,7 ГБ/ч.
-- Вытеснение: LRU по `atime`, защита от вытеснения файла, который сейчас отдаётся (open file lock).
-- Метаданные и постеры: `/var/cache/koka/meta/`, постеры 320×180 JPEG.
+- Вытеснение: LRU по `atime`, защита от вытеснения файла, который сейчас отдаётся (protect_key на время публикации; открытый fd переживает unlink).
+- Метаданные и постеры: `data_dir/thumbs/`, постеры 320×180 JPEG.
 - Постеры проксируются через hub (`/api/v1/thumb/{id}`): TV не ходит на i.ytimg.com напрямую — это снимает вопрос TLS-шифров и DNS.
 
 ### 4.7 API
@@ -286,7 +296,7 @@ ffmpeg -hide_banner -y -i in.mp4 -c copy \
 }
 ```
 
-Пример `POST /prepare` → `202`:
+Пример `POST /prepare` → `200`:
 
 ```json
 {"job_id": "6f1c…", "state": "queued", "quality": "1080"}
@@ -304,7 +314,7 @@ ffmpeg -hide_banner -y -i in.mp4 -c copy \
 
 NUC7 (Kaby Lake, 2 ядра/4 потока, HD 620/640): remux 1080p — сотни кадров/с, ограничение — диск и сеть. Transcode 1080p30 H.264 через VAAPI — реального времени с запасом; libx264 veryfast — примерно 1,5–2× реального времени на двух ядрах. Одновременно: 2 загрузки + 1 transcode. При 4K-источнике (не нужен) — только VAAPI.
 
-Узкое место — не CPU, а скорость отдачи googlevideo и троттлинг YouTube. Поэтому `--concurrent-fragments 4` и prewarm важнее, чем оптимизация ffmpeg.
+Узкое место — не CPU, а скорость отдачи googlevideo и троттлинг YouTube. Поэтому `--concurrent-fragments 4` важнее, чем оптимизация ffmpeg; prewarm — следующий этап.
 
 ## 5. Клиент
 
@@ -326,7 +336,7 @@ client/
 
 ES5-правила: `var`, функции, IIFE; никаких `let/const`, стрелок, шаблонных строк, классов, `Promise` без полифилла, `fetch`, `Object.assign`, `Array.from`. Сборка — простой concat + terser (ES5 output); бандлер не обязателен, но допустим при `target: es5`.
 
-Полифиллы: `es6-promise` (2,5 КБ) только если нужен Promise; иначе — колбэки. `XHR` с таймаутом 8 с, 2 ретрая, `abort()` при уходе с экрана.
+Полифиллы: `es6-promise` (2,5 КБ) только если нужен Promise; иначе — колбэки. `XHR` с таймаутом 30–45 с для поиска/метаданных, 2 ретрая на сетевые ошибки и 5xx, `abort()` при уходе с экрана.
 
 ### 5.2 Экраны и навигация
 
@@ -427,8 +437,16 @@ var Player = (function () {
     av.setListener(listener());
     av.setDisplayRect(0, 0, 1920, 1080);       // база всегда 1920x1080
     av.setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX');
-    if (pos > 0) { av.seekTo(pos); }           // допустимо в IDLE
-    av.prepareAsync(function () { av.play(); onReady(); }, function (e) { onFail(e); });
+    // seekTo асинхронен: prepareAsync вызывается только из его callback
+    if (pos > 0) {
+      av.seekTo(pos, prepare, prepare);
+    } else {
+      prepare();
+    }
+
+    function prepare() {
+      av.prepareAsync(function () { av.play(); onReady(); }, function (e) { onFail(e); });
+    }
     startWatchdog();
   }
 
@@ -456,7 +474,7 @@ var Player = (function () {
 })();
 ```
 
-Порядок обязателен: `open` → `setListener` → `setDisplayRect` → `seekTo` (в IDLE) → `prepareAsync` → `play`. `prepare()` синхронный и блокирует UI-поток — не использовать. `stop()` после `onstreamcompleted` обязателен, иначе остаётся последний кадр.
+Порядок обязателен: `open` → `setListener` → `setDisplayRect` → `seekTo` (в IDLE) → **дождаться callback seekTo** → `prepareAsync` → `play`. `prepare()` синхронный и блокирует UI-поток — не использовать. `stop()` после `onstreamcompleted` обязателен, иначе остаётся последний кадр.
 
 Треки:
 
@@ -489,7 +507,7 @@ webapis.avplay.setSelectTrack('AUDIO', index);
 
 - PUT `/api/v1/progress/{id}` каждые 10 с, при паузе и при выходе; тело: `{position_ms, duration_ms}`.
 - Просмотрено: `position_ms / duration_ms > 0.95` или `duration_ms - position_ms < 15000`.
-- История — серверная, 500 записей, LRU.
+- История — серверная, 500 записей, LRU (prune при старте).
 - Избранное — серверное, идемпотентный PUT/DELETE.
 - «Продолжить» на главной — из истории, где 5% < прогресс < 95%.
 
@@ -541,19 +559,19 @@ DUID: `sdb -s 192.168.1.189:26101 shell 0 getduid` либо Settings → Support
 
 - Юнит: выбор формата (таблица «входные форматы → ожидаемый селектор»), ключ кэша, LRU, парсер ошибок yt-dlp.
 - Интеграция: локальный HTTP-сервер с фикстурой MP4; проверка Range (206, `Content-Range`, `Accept-Ranges`), HEAD, ETag.
-- Контракт: `ffprobe` на выходе — `h264/high/4.1/yuv420p` + `aac/lc/48000/2`.
+- Контракт: `ffprobe` на выходе — `h264/high|main|baseline/level≤4.1/yuv420p`, ≤1920×1080, ≤60 fps, ≤20 Мбит/с, `aac/lc/44.1–48 кГц/≤2 канала`; файл без аудио не публикуется.
 - Отказ: подмена yt-dlp на заглушку с 403 → ожидается `E_AUTH` и смена клиента.
 
 ### 7.2 Probe-приложение на TV (первый шаг, до основного кода)
 
 Минимальный WGT, который логирует в `sdb dlog`:
 
-1. `webapis.avplay.getVersion()`, `getCodecInfo()`.
+1. `webapis.avplay.getVersion()`, `getCodecInfo()`; отсутствие AVPlay — FAIL.
 2. `typeof Promise`, `typeof fetch`, `typeof Object.assign`, наличие `display:flex`, `gap`.
-3. Все `keydown` с кодом (пульт: стрелки, OK, Back, Play/Pause, Rewind, FF).
-4. Воспроизведение трёх файлов с hub: 1080p AVC MP4, 1080p VP9 WebM, 1080p HLS fMP4 — фиксировать `onerror`, время до `onbufferingcomplete`, seek.
+3. Все `keydown` с кодом (пульт: стрелки, OK, Back, Play/Pause, Rewind, FF) — в dlog строкой `PROBEKEY`.
+4. Воспроизведение файлов с hub через документированный `<object type="application/avplayer">`: 1080p AVC с seek на 5 с, 720p AVC, HLS fMP4, файл с двумя аудиодорожками, VP9 video-only и VP9+Opus — фиксировать `onerror`, `onbufferingcomplete`, позицию, seek и `getTotalTrackInfo()`.
 5. HTTPS-запрос к hub с TLS-профилем «только AES-256-GCM» — ожидается отказ (проверка строки таблицы).
-6. `getTotalTrackInfo()` на файле с двумя аудиодорожками.
+6. Медиа-тесты не запускаются, пока не завершились асинхронные проверки health/TLS.
 
 Без этих шести пунктов нельзя утверждать, что архитектура верна: они проверяют ровно те [H], от которых зависит выбор режима отдачи.
 
