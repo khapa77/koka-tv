@@ -24,6 +24,26 @@ class MediaCache:
         self.tmp_root = self.root / ".tmp"
         self.tmp_root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+        self._pins: dict[str, int] = {}
+
+    def pin(self, key: str) -> None:
+        """Keep a key from being evicted while a response is streaming."""
+        safe = self._safe_key(key)
+        with self._lock:
+            self._pins[safe] = self._pins.get(safe, 0) + 1
+
+    def unpin(self, key: str) -> None:
+        safe = self._safe_key(key)
+        with self._lock:
+            count = self._pins.get(safe, 0) - 1
+            if count > 0:
+                self._pins[safe] = count
+            else:
+                self._pins.pop(safe, None)
+
+    def pinned_keys(self) -> set[str]:
+        with self._lock:
+            return set(self._pins)
 
     def _safe_key(self, key: str) -> str:
         parts = []
@@ -140,6 +160,8 @@ class MediaCache:
         protect = self._safe_key(protect_key) if protect_key else None
         removed: list[str] = []
         with self._lock:
+            protected = {protect} if protect else set()
+            protected.update(self._pins)
             files = []
             for p in self._iter_media():
                 try:
@@ -158,7 +180,7 @@ class MediaCache:
                     continue
                 if key.endswith(".mp4"):
                     key = key[:-4]
-                if protect and key == protect:
+                if key in protected:
                     continue
                 try:
                     path.unlink()

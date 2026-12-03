@@ -24,6 +24,10 @@ Koka.Router.add('player', (function () {
   var videoReq = null;
   var prepareReq = null;
   var jobReq = null;
+  var subsReq = null;
+  var subsXhr = null;
+  var sponsorReq = null;
+  var segments = [];
 
   function urlFor(path) {
     if (!path) return '';
@@ -111,6 +115,51 @@ Koka.Router.add('player', (function () {
     if (timer) { clearInterval(timer); timer = null; }
   }
 
+  function loadSubs(lang, fallback) {
+    if (subsReq) { subsReq.abort(); subsReq = null; }
+    subsReq = Koka.Api.subtitles(id, lang, function (res) {
+      subsReq = null;
+      if (!mounted) return;
+      if (subsXhr) { try { subsXhr.abort(); } catch (e) {} }
+      subsXhr = Koka.Subtitles.load(urlFor(res.url), function () {});
+    }, function () {
+      subsReq = null;
+      if (!mounted) return;
+      if (fallback && lang !== 'en') loadSubs('en', false);
+    });
+  }
+
+  function loadExtras() {
+    segments = [];
+    Koka.Subtitles.clear();
+    if (Koka.store.get('subtitles') === '1') {
+      loadSubs(Koka.store.get('subtitle_lang') || 'ru', true);
+    }
+    if (Koka.store.get('sponsor') === '1' && sponsorReq === null) {
+      sponsorReq = Koka.Api.sponsor(id, function (res) {
+        sponsorReq = null;
+        if (!mounted) return;
+        segments = res.items || [];
+      }, function () {
+        sponsorReq = null;
+        if (!mounted) return;
+        segments = [];
+      });
+    }
+  }
+
+  function skipSponsor(ms) {
+    for (var i = 0; i < segments.length; i++) {
+      var seg = segments[i];
+      if (seg.skipped) continue;
+      if (ms >= seg.start_ms && ms < seg.end_ms - 400) {
+        seg.skipped = true;
+        Koka.Player.seek(seg.end_ms);
+        return;
+      }
+    }
+  }
+
   function start(url, at) {
     var myGen = gen;
     activeQuality = qualityFromUrl(url) || activeQuality;
@@ -129,6 +178,8 @@ Koka.Router.add('player', (function () {
         started = true;
         hideStatus();
         updateTime(ms, Koka.Player.duration());
+        Koka.Subtitles.update(ms);
+        skipSponsor(ms);
       },
       buffering: function (on) {
         if (myGen !== gen) return;
@@ -312,7 +363,7 @@ Koka.Router.add('player', (function () {
     if (code === 13 || code === 10252) { Koka.Player.toggle(); return true; }
     if (code === 19) { Koka.Player.pause(); return true; }          /* MediaPause */
     if (code === 415) { Koka.Player.resume(); return true; }        /* MediaPlay */
-    if (code === 413) { Koka.Player.stop(); Koka.Router.back(); return true; } /* MediaStop */
+    if (code === 413) { saveProgress(); Koka.Player.stop(); Koka.Router.back(); return true; } /* MediaStop */
     if (code === 37 || code === 412) { Koka.Player.seekBy(-10000); return true; } /* Left / Rewind */
     if (code === 39 || code === 417) { Koka.Player.seekBy(10000); return true; } /* Right / FF */
     if (code === 38) { menu(); return true; }
@@ -339,6 +390,7 @@ Koka.Router.add('player', (function () {
       video = data;
       titleEl.textContent = video.title || '';
       subEl.textContent = video.channel || '';
+      loadExtras();
       quality = Koka.store.get('quality') || KokaConfig.defaultQuality;
       if (video.playback && video.playback.state === 'ready') {
         start(urlFor(video.playback.url), startPosition());
@@ -357,9 +409,14 @@ Koka.Router.add('player', (function () {
     if (videoReq) { videoReq.abort(); videoReq = null; }
     if (prepareReq) { prepareReq.abort(); prepareReq = null; }
     if (jobReq) { jobReq.abort(); jobReq = null; }
+    if (subsReq) { subsReq.abort(); subsReq = null; }
+    if (subsXhr) { try { subsXhr.abort(); } catch (e) {} subsXhr = null; }
+    if (sponsorReq) { sponsorReq.abort(); sponsorReq = null; }
     if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
     stopTimer();
     saveProgress();
+    Koka.Subtitles.clear();
+    segments = [];
     Koka.Player.dispose();
     document.body.classList.remove('player-mode');
   }

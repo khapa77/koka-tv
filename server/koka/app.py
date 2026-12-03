@@ -1,6 +1,8 @@
 """FastAPI application: JSON API + MP4 Range server."""
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import os
 import re
@@ -17,9 +19,10 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from . import media
 from .cache import MediaCache
@@ -28,6 +31,7 @@ from .db import Database
 from .jobs import JobLimit, JobManager
 from .select import PLAYABLE_HEIGHTS
 from .sources import SourceError, StubSource, YouTubeSource
+from .sponsorblock import SponsorBlock
 
 log = logging.getLogger("koka")
 
@@ -99,12 +103,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     thumb_dir = os.path.join(settings.data_dir, "thumbs")
     os.makedirs(thumb_dir, exist_ok=True)
+    subs_dir = os.path.join(settings.data_dir, "subs")
+    os.makedirs(subs_dir, exist_ok=True)
+    sponsor = SponsorBlock(os.path.join(settings.data_dir, "sponsor"))
     placeholder = os.path.join(thumb_dir, "_placeholder.jpg")
     if not os.path.isfile(placeholder):
         media.make_placeholder_jpeg(placeholder)
 
     thumb_locks: dict[str, threading.Lock] = {}
     thumb_lock_guard = threading.Lock()
+    thumb_prune_guard = threading.Lock()
+    thumb_pruned_at = [0.0]
     thumb_failures: dict[str, float] = {}
 
     def _thumb_lock(video_id: str) -> threading.Lock:
@@ -121,6 +130,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return bool(failed_at and time.time() - failed_at < settings.thumb_fail_ttl_s)
 
     def _thumb_prune() -> None:
+        now = time.time()
+        with thumb_prune_guard:
+            if now - thumb_pruned_at[0] < 60.0:
+                return
+            thumb_pruned_at[0] = now
         files = []
         total = 0
         for item in Path(thumb_dir).glob("*.jpg"):
@@ -144,6 +158,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except OSError:
                 pass
 
+    stop_maintenance = threading.Event()
+
+    def _maintenance() -> None:
+        while not stop_maintenance.wait(300.0):
+            try:
+                db.prune_history(500)
+                db.prune_jobs(7)
+                removed = cache.evict()
+                for stale in removed:
+                    db.cache_forget(stale)
+            except Exception:
+                log.exception("maintenance pass failed")
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         jobs.recover()
@@ -152,11 +179,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for row in db.cache_rows():
             if not os.path.isfile(row.get("path") or ""):
                 db.cache_forget(row["key"])
+        maint = threading.Thread(target=_maintenance, name="koka-maintenance", daemon=True)
+        maint.start()
         log.info("koka hub started: source=%s data=%s cache=%s",
                  settings.source, settings.data_dir, settings.cache_dir)
         try:
             yield
         finally:
+            stop_maintenance.set()
+            maint.join(timeout=2.0)
             jobs.shutdown()
 
     app = FastAPI(title="Koka Hub", version="0.1.1", lifespan=lifespan)
@@ -167,6 +198,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.source = source
 
     origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()] or ["*"]
+
+    @app.middleware("http")
+    async def _api_token(request: Request, call_next):
+        # Optional shared token.  Media URLs stay token-free because the
+        # AVPlay <object> cannot send custom headers; bind the hub to LAN and
+        # keep the cache off the internet.
+        if (settings.api_token and request.url.path.startswith("/api/v1/")
+                and request.url.path != "/api/v1/health"
+                and request.method != "OPTIONS"):
+            token = request.headers.get("x-koka-token") or request.query_params.get("token")
+            if token != settings.api_token:
+                return JSONResponse(
+                    {"error": {"code": "E_AUTH", "message": "invalid API token",
+                               "retryable": False}},
+                    status_code=401,
+                )
+        return await call_next(request)
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
@@ -212,6 +261,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "yt_dlp": ytdlp,
             "ffmpeg": _ffmpeg_version("ffmpeg"),
             "pot": _pot_alive(settings.pot_url),
+            "queue_active": db.count_active_jobs(),
+            "queue_max": settings.max_jobs,
             "cache_bytes": cache.usage_bytes(),
             "cache_limit_bytes": cache.limit_bytes,
             "disk_free_bytes": usage.free,
@@ -344,13 +395,182 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # touch() moves atime only; mtime stays stable for the HTTP ETag.
         cache.touch(key)
         db.cache_touch(key)
+        cache.pin(key)
         try:
             return FileResponse(path, media_type="video/mp4",
-                                headers={"Cache-Control": "no-store"})
+                                headers={"Cache-Control": "no-store"},
+                                background=BackgroundTask(cache.unpin, key))
         except (OSError, RuntimeError):
+            cache.unpin(key)
             raise HTTPException(404, {"error": {"code": "E_NOT_READY",
                                                 "message": "media disappeared",
                                                 "retryable": True}})
+
+    @app.delete("/api/v1/jobs/{job_id}")
+    def cancel_job(job_id: str):
+        if not db.get_job(job_id):
+            raise HTTPException(404, {"error": {"code": "E_NO_JOB", "message": "job not found",
+                                                "retryable": False}})
+        if not jobs.cancel(job_id):
+            raise HTTPException(409, {"error": {"code": "E_NO_JOB", "message": "job is not active",
+                                                "retryable": False}})
+        return {"ok": True, "cancelled": True}
+
+    @app.get("/api/v1/jobs/{job_id}/events")
+    async def job_events(job_id: str):
+        if not db.get_job(job_id):
+            raise HTTPException(404, {"error": {"code": "E_NO_JOB", "message": "job not found",
+                                                "retryable": False}})
+
+        async def stream():
+            last = None
+            while True:
+                data = jobs.get(job_id)
+                if not data:
+                    yield "event: error\ndata: %s\n\n" % json.dumps(
+                        {"error": {"code": "E_NO_JOB", "message": "job not found"}},
+                        ensure_ascii=False)
+                    return
+                data.pop("path", None)
+                payload = json.dumps(data, ensure_ascii=False)
+                if payload != last:
+                    last = payload
+                    yield "data: %s\n\n" % payload
+                if data.get("state") in ("ready", "failed"):
+                    return
+                await asyncio.sleep(0.5)
+
+        return StreamingResponse(
+            stream(), media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    def _source_failure(exc: SourceError):
+        status = 404 if exc.code in ("E_SOURCE", "E_NO_FORMAT", "E_NO_SUB") else 502
+        raise HTTPException(status, {"error": {"code": exc.code, "message": exc.message,
+                                               "retryable": exc.retryable}})
+
+    @app.get("/api/v1/videos/{video_id}/related")
+    def related(video_id: str, limit: int = 20):
+        if not _valid_video_id(video_id):
+            raise HTTPException(400, {"error": {"code": "E_ID", "message": "bad video id",
+                                                "retryable": False}})
+        limit = max(1, min(limit, 30))
+        try:
+            return {"items": source.related(video_id, limit)}
+        except SourceError as exc:
+            _source_failure(exc)
+
+    @app.get("/api/v1/channels/{channel_id}")
+    def channel(channel_id: str, limit: int = 20):
+        if not re.match(r"^[A-Za-z0-9_@.-]{1,80}$", channel_id):
+            raise HTTPException(400, {"error": {"code": "E_ID", "message": "bad channel id",
+                                                "retryable": False}})
+        limit = max(1, min(limit, 30))
+        try:
+            return {"id": channel_id, "items": source.channel(channel_id, limit)}
+        except SourceError as exc:
+            _source_failure(exc)
+
+    @app.get("/api/v1/playlists/{playlist_id}")
+    def playlist(playlist_id: str, limit: int = 50):
+        if not re.match(r"^[A-Za-z0-9_-]{1,80}$", playlist_id):
+            raise HTTPException(400, {"error": {"code": "E_ID", "message": "bad playlist id",
+                                                "retryable": False}})
+        limit = max(1, min(limit, 50))
+        try:
+            return {"id": playlist_id, "items": source.playlist(playlist_id, limit)}
+        except SourceError as exc:
+            _source_failure(exc)
+
+    @app.get("/api/v1/suggest")
+    def suggest(q: str):
+        q = q.strip()
+        if not q:
+            return {"items": []}
+        url = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=" + \
+              urllib.parse.quote(q)
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": "koka/0.1"})
+            with urllib.request.urlopen(request, timeout=4) as response:
+                data = json.loads(response.read(1_000_000).decode("utf-8", "replace"))
+            items = []
+            for row in (data[1] if len(data) > 1 else []):
+                if isinstance(row, list) and row:
+                    items.append(str(row[0]))
+                elif isinstance(row, str):
+                    items.append(row)
+            return {"items": items[:10]}
+        except Exception:
+            return {"items": []}
+
+    @app.get("/api/v1/sponsor/{video_id}")
+    def sponsor_segments(video_id: str):
+        if not _valid_video_id(video_id):
+            raise HTTPException(400, {"error": {"code": "E_ID", "message": "bad video id",
+                                                "retryable": False}})
+        return {"items": sponsor.get(video_id)}
+
+    @app.get("/api/v1/settings")
+    def get_settings():
+        return {"settings": db.settings()}
+
+    @app.put("/api/v1/settings")
+    def put_settings(body: dict):
+        if not isinstance(body, dict):
+            raise HTTPException(400, {"error": {"code": "E_REQUEST", "message": "invalid settings",
+                                                "retryable": False}})
+        for key, value in body.items():
+            if not re.match(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$", str(key)):
+                raise HTTPException(400, {"error": {"code": "E_SETTING",
+                                                    "message": "bad setting key",
+                                                    "retryable": False}})
+            if isinstance(value, (dict, list)) or value is None:
+                raise HTTPException(400, {"error": {"code": "E_SETTING",
+                                                    "message": "bad setting value",
+                                                    "retryable": False}})
+            if len(str(value)) > 500:
+                raise HTTPException(400, {"error": {"code": "E_SETTING",
+                                                    "message": "setting value too long",
+                                                    "retryable": False}})
+            db.set_setting(str(key), str(value))
+        return {"settings": db.settings()}
+
+    @app.get("/api/v1/subtitles/{video_id}")
+    def subtitles(video_id: str, lang: str = "en"):
+        if not _valid_video_id(video_id):
+            raise HTTPException(400, {"error": {"code": "E_ID", "message": "bad video id",
+                                                "retryable": False}})
+        if not re.match(r"^[A-Za-z][A-Za-z-]{1,9}$", lang):
+            raise HTTPException(400, {"error": {"code": "E_LANG", "message": "bad language",
+                                                "retryable": False}})
+        path = os.path.join(subs_dir, "%s.%s.vtt" % (video_id, lang))
+        if not os.path.isfile(path):
+            try:
+                found = source.subtitles(video_id, lang, subs_dir)
+            except SourceError as exc:
+                _source_failure(exc)
+                return
+            if found and os.path.isfile(found):
+                path = found
+        if not os.path.isfile(path):
+            raise HTTPException(404, {"error": {"code": "E_NO_SUB",
+                                                "message": "subtitles are not available",
+                                                "retryable": False}})
+        return {"lang": lang, "url": "/media/subs/%s/%s.vtt" % (video_id, lang)}
+
+    @app.api_route("/media/subs/{video_id}/{lang}.vtt", methods=["GET", "HEAD"])
+    def subtitle_file(video_id: str, lang: str):
+        if not _valid_video_id(video_id) or not re.match(r"^[A-Za-z][A-Za-z-]{1,9}$", lang):
+            raise HTTPException(400, {"error": {"code": "E_ID", "message": "bad subtitle path",
+                                                "retryable": False}})
+        path = os.path.join(subs_dir, "%s.%s.vtt" % (video_id, lang))
+        if not os.path.isfile(path):
+            raise HTTPException(404, {"error": {"code": "E_NO_SUB",
+                                                "message": "subtitles are not available",
+                                                "retryable": False}})
+        return FileResponse(path, media_type="text/vtt",
+                            headers={"Cache-Control": "public, max-age=86400"})
 
     # ---------------------------------------------------------------- thumbs
     @app.get("/api/v1/thumb/{video_id}")
@@ -405,7 +625,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # An early Back before playback must not erase a saved resume point.
             return {"ok": True, "ignored": True}
         db.set_progress(video_id, position, duration)
-        db.prune_history(500)
         return {"ok": True}
 
     @app.get("/api/v1/history")

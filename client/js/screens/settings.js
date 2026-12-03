@@ -5,6 +5,9 @@ Koka.Router.add('settings', (function () {
   var root = null;
   var qualityEl = null;
   var hubValueEl = null;
+  var subtitlesEl = null;
+  var subtitlesLangEl = null;
+  var sponsorEl = null;
 
   function exitApp() {
     try {
@@ -39,6 +42,29 @@ Koka.Router.add('settings', (function () {
     Koka.store.set('quality', next);
     setQualityLabel();
     Koka.UI.toast('Качество: ' + next + 'p');
+  }
+
+  function toggleSubtitles() {
+    var on = Koka.store.get('subtitles') === '1';
+    Koka.store.set('subtitles', on ? '0' : '1');
+    if (subtitlesEl) subtitlesEl.textContent = on ? 'выкл' : 'вкл';
+    Koka.UI.toast('Субтитры: ' + (on ? 'выкл' : 'вкл'));
+  }
+
+  function cycleSubtitlesLang() {
+    var values = ['ru', 'en'];
+    var cur = Koka.store.get('subtitle_lang') || 'ru';
+    var next = cur === 'ru' ? 'en' : 'ru';
+    Koka.store.set('subtitle_lang', next);
+    if (subtitlesLangEl) subtitlesLangEl.textContent = next;
+    Koka.UI.toast('Язык субтитров: ' + next);
+  }
+
+  function toggleSponsor() {
+    var on = Koka.store.get('sponsor') === '1';
+    Koka.store.set('sponsor', on ? '0' : '1');
+    if (sponsorEl) sponsorEl.textContent = on ? 'выкл' : 'вкл';
+    Koka.UI.toast('SponsorBlock: ' + (on ? 'выкл' : 'вкл'));
   }
 
   function checkHealth() {
@@ -80,6 +106,27 @@ Koka.Router.add('settings', (function () {
     Koka.Focus.register(quality, cycleQuality);
     box.appendChild(quality);
     setQualityLabel();
+
+    var subtitles = Koka.el('div', 'set-item');
+    subtitles.appendChild(Koka.el('span', null, 'Субтитры'));
+    subtitlesEl = Koka.el('span', 'val', Koka.store.get('subtitles') === '1' ? 'вкл' : 'выкл');
+    subtitles.appendChild(subtitlesEl);
+    Koka.Focus.register(subtitles, toggleSubtitles);
+    box.appendChild(subtitles);
+
+    var lang = Koka.el('div', 'set-item');
+    lang.appendChild(Koka.el('span', null, 'Язык субтитров'));
+    subtitlesLangEl = Koka.el('span', 'val', Koka.store.get('subtitle_lang') || 'ru');
+    lang.appendChild(subtitlesLangEl);
+    Koka.Focus.register(lang, cycleSubtitlesLang);
+    box.appendChild(lang);
+
+    var sponsorItem = Koka.el('div', 'set-item');
+    sponsorItem.appendChild(Koka.el('span', null, 'SponsorBlock'));
+    sponsorEl = Koka.el('span', 'val', Koka.store.get('sponsor') === '1' ? 'вкл' : 'выкл');
+    sponsorItem.appendChild(sponsorEl);
+    Koka.Focus.register(sponsorItem, toggleSponsor);
+    box.appendChild(sponsorItem);
 
     var health = Koka.el('div', 'set-item', 'Проверка связи');
     Koka.Focus.register(health, checkHealth);

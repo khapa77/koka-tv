@@ -113,7 +113,7 @@ Koka.UI = (function () {
   }
 
   return { screen: screen, header: header, card: card, row: row, list: list,
-           status: status, toast: toast };
+           status: status, toast: toast, thumb: thumb };
 })();
 
 /* Modal menu with its own key handling (used by the player and settings). */

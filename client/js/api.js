@@ -41,6 +41,25 @@ Koka.Api = (function () {
     video: function (id, ok, err) {
       return get('/api/v1/videos/' + q(id), ok, err, { timeout: 45000, retries: 1 });
     },
+    related: function (id, ok, err) {
+      return get('/api/v1/videos/' + q(id) + '/related', ok, err, { timeout: 30000, retries: 1 });
+    },
+    channel: function (id, ok, err) {
+      return get('/api/v1/channels/' + q(id), ok, err, { timeout: 30000, retries: 1 });
+    },
+    playlist: function (id, ok, err) {
+      return get('/api/v1/playlists/' + q(id), ok, err, { timeout: 30000, retries: 1 });
+    },
+    suggest: function (query, ok, err) {
+      return get('/api/v1/suggest?q=' + q(query), ok, err, { timeout: 6000, retries: 1 });
+    },
+    subtitles: function (id, lang, ok, err) {
+      return get('/api/v1/subtitles/' + q(id) + '?lang=' + q(lang || 'en'), ok, err,
+                 { timeout: 45000, retries: 1 });
+    },
+    sponsor: function (id, ok, err) {
+      return get('/api/v1/sponsor/' + q(id), ok, err, { timeout: 10000, retries: 1 });
+    },
     prepare: function (id, quality, ok, err) {
       return send('POST', '/api/v1/videos/' + q(id) + '/prepare',
                   { quality: String(quality) }, ok, err, { timeout: 20000 });

@@ -8,7 +8,19 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from koka.app import create_app
+from koka.cache import MediaCache
 from koka.config import Settings
+from koka.db import Database
+from koka.jobs import JobManager
+
+
+class SlowSource:
+    """Source that ignores shutdown; used to prove the hard job deadline."""
+
+    def prepare(self, video_id, quality, workdir, progress, cancel=None):
+        progress(0.1)
+        time.sleep(10)
+        raise AssertionError("worker should have been killed")
 
 FIXTURE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                        "fixtures", "sample_720.mp4")
@@ -70,6 +82,50 @@ class JobTest(unittest.TestCase):
         self.assertEqual(len(ids), 1, ids)
         job = wait_ready(self.db, ids.pop())
         self.assertEqual(job["state"], "ready", job)
+
+    def test_hard_timeout_kills_worker(self):
+        tmp = tempfile.mkdtemp(prefix="koka-timeout-test-")
+        db = Database(os.path.join(tmp, "db.sqlite3"))
+        cache = MediaCache(os.path.join(tmp, "cache"), 1024 * 1024)
+        jobs = JobManager(db, cache, SlowSource(), workers=1, job_timeout_s=1, max_jobs=4)
+        started = time.time()
+        try:
+            job = jobs.submit("timeoutvid", "1080")
+            done = None
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                done = db.get_job(job["id"])
+                if done and done["state"] in ("ready", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertIsNotNone(done)
+            self.assertEqual(done["state"], "failed", done)
+            self.assertEqual(done["error"], "E_TIMEOUT", done)
+            self.assertLess(time.time() - started, 4.0)
+            self.assertEqual(jobs._procs, {})
+        finally:
+            jobs.shutdown()
+
+    def test_cancel_active_job(self):
+        tmp = tempfile.mkdtemp(prefix="koka-cancel-test-")
+        db = Database(os.path.join(tmp, "db.sqlite3"))
+        cache = MediaCache(os.path.join(tmp, "cache"), 1024 * 1024)
+        jobs = JobManager(db, cache, SlowSource(), workers=1, job_timeout_s=30, max_jobs=4)
+        try:
+            job = jobs.submit("cancelvid", "1080")
+            time.sleep(0.2)
+            self.assertTrue(jobs.cancel(job["id"]))
+            done = None
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                done = db.get_job(job["id"])
+                if done and done["state"] in ("ready", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(done["state"], "failed", done)
+            self.assertEqual(done["error"], "E_CANCELLED", done)
+        finally:
+            jobs.shutdown()
 
     def test_recover_marks_stale_jobs_failed(self):
         self.db.create_job("stale0001", "stub1", "720")

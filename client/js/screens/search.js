@@ -9,7 +9,7 @@ Koka.Router.add('search', (function () {
   var req = null;
 
   function play(item) {
-    Koka.Router.go('player', { id: item.id });
+    Koka.Router.go('detail', { id: item.id });
   }
 
   function openKeyboard() {

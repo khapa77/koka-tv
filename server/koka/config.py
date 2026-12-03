@@ -29,6 +29,7 @@ class Settings:
     job_timeout_s: int = 900
     vaapi_device: str = ""           # e.g. /dev/dri/renderD128; empty disables
     cors_origins: str = "*"          # comma-separated; "*" keeps LAN dev working
+    api_token: str = ""              # optional shared token for /api/v1 and /media
     thumb_max_bytes: int = 256 * 1024 * 1024
     thumb_fail_ttl_s: int = 600
     log_level: str = "INFO"

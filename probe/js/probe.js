@@ -30,6 +30,7 @@ function asyncDone() { pendingAsync = Math.max(0, pendingAsync - 1); render(); }
 
 function add(name, status, detail) {
   var found = false;
+  var oldLen = results.length;
   for (var i = 0; i < results.length; i++) {
     if (results[i].name === name) {
       results[i].status = status;
@@ -37,7 +38,12 @@ function add(name, status, detail) {
       found = true;
     }
   }
-  if (!found) results.push({ name: name, status: status, detail: detail });
+  if (!found) {
+    results.push({ name: name, status: status, detail: detail });
+    /* Media rows are addressed after the results; adding a result shifts
+       every media index by one.  Keep the current selection on its row. */
+    if (selected >= oldLen) selected += 1;
+  }
   render();
   log();
 }
@@ -99,6 +105,54 @@ function request(method, url, onOk, onErr) {
   xhr.ontimeout = function () { if (onErr) onErr('timeout'); };
   xhr.onerror = function () { if (onErr) onErr('network error'); };
   xhr.send(null);
+}
+
+/* A media URL must be deliverable before a codec result means anything:
+   a 404/HTML page or a network error is not evidence that the TV lacks
+   VP9.  HEAD first, then a one-byte Range GET for servers without HEAD. */
+function preflight(url, done) {
+  var finished = false;
+  function finish(ok, detail) {
+    if (finished) return;
+    finished = true;
+    done(ok, detail || '');
+  }
+
+  function probeGet() {
+    var get = new XMLHttpRequest();
+    get.open('GET', url, true);
+    get.setRequestHeader('Range', 'bytes=0-0');
+    get.timeout = 8000;
+    get.onreadystatechange = function () {
+      if (get.readyState !== 4 || finished) return;
+      var type = String(get.getResponseHeader('Content-Type') || '').toLowerCase();
+      var okType = !type || type.indexOf('video/') === 0 ||
+                   type.indexOf('application/octet-stream') === 0 ||
+                   type.indexOf('binary/octet-stream') === 0;
+      if ((get.status === 200 || get.status === 206) && okType) finish(true, '');
+      else finish(false, 'HTTP ' + get.status + (type ? ' ' + type : ''));
+    };
+    get.ontimeout = function () { finish(false, 'timeout'); };
+    get.onerror = function () { finish(false, 'network error'); };
+    get.send(null);
+  }
+
+  var head = new XMLHttpRequest();
+  head.open('HEAD', url, true);
+  head.timeout = 8000;
+  head.onreadystatechange = function () {
+    if (head.readyState !== 4 || finished) return;
+    var type = String(head.getResponseHeader('Content-Type') || '').toLowerCase();
+    var okType = !type || type.indexOf('video/') === 0 ||
+                 type.indexOf('application/octet-stream') === 0 ||
+                 type.indexOf('binary/octet-stream') === 0;
+    if ((head.status === 200 || head.status === 206) && okType) finish(true, '');
+    else if (head.status === 405 || head.status === 501) probeGet();
+    else finish(false, 'HTTP ' + head.status + (type ? ' ' + type : ''));
+  };
+  head.ontimeout = function () { finish(false, 'timeout'); };
+  head.onerror = function () { finish(false, 'network error'); };
+  head.send(null);
 }
 
 function testPlatform() {
@@ -207,61 +261,83 @@ function playMedia(item, done) {
   var seekOk = false;
   var trackCount = 0;
   var tracksRead = false;
+  var preflightOk = false;
+  var preflightDetail = '';
+  var timer = null;
 
   stopPlayer();
-  try {
-    av = webapis.avplay;
-    av.open(url);
-    av.setListener({
-      onbufferingstart: function () {},
-      onbufferingcomplete: function () { bufferingDone = true; },
-      oncurrentplaytime: function (ms) {
-        if (ms > maxMs) maxMs = ms;
-        if (item.tracks && !tracksRead && ms > 1000) {
-          tracksRead = true;
-          try {
-            var all = av.getTotalTrackInfo() || [];
-            for (var i = 0; i < all.length; i++) {
-              if (all[i].type === 'AUDIO') trackCount += 1;
-            }
-          } catch (e) { trackCount = 0; }
-        }
-        if (item.seekTo && !seekRequested && ms > 800) {
-          seekRequested = true;
-          try {
-            av.seekTo(item.seekTo, function () { seekOk = true; },
-                      function () { seekOk = false; });
-          } catch (e) { seekOk = false; }
-        }
-      },
-      onstreamcompleted: function () { finish('completed'); },
-      onerror: function (type) { errored = true; finish('error ' + type); },
-      onevent: function () {},
-      onsubtitlechange: function () {},
-      ondrmevent: function () {}
-    });
-    av.setDisplayRect(1240, 140, 620, 349);
-    av.setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX');
-    av.prepareAsync(function () {
-      try { av.play(); } catch (e) {}
-    }, function (err) {
-      errored = true;
-      finish('prepare failed ' + err);
-    });
-  } catch (e) {
-    errored = true;
-    finish('open failed ' + e);
-  }
 
-  var timer = setTimeout(function () { finish('timeout'); }, 15000);
+  preflight(url, function (ok, detail) {
+    if (finished) return;
+    preflightDetail = detail || '';
+    preflightOk = ok;
+    if (!ok) {
+      finish('preflight failed');
+      return;
+    }
+    startPlayback();
+  });
+
+  function startPlayback() {
+    timer = setTimeout(function () { finish('timeout'); }, 15000);
+    try {
+      av = webapis.avplay;
+      av.open(url);
+      av.setListener({
+        onbufferingstart: function () {},
+        onbufferingcomplete: function () { bufferingDone = true; },
+        oncurrentplaytime: function (ms) {
+          if (ms > maxMs) maxMs = ms;
+          if (item.tracks && !tracksRead && ms > 1000) {
+            tracksRead = true;
+            try {
+              var all = av.getTotalTrackInfo() || [];
+              for (var i = 0; i < all.length; i++) {
+                if (all[i].type === 'AUDIO') trackCount += 1;
+              }
+            } catch (e) { trackCount = 0; }
+          }
+          if (item.seekTo && !seekRequested && ms > 800) {
+            seekRequested = true;
+            try {
+              av.seekTo(item.seekTo, function () { seekOk = true; },
+                        function () { seekOk = false; });
+            } catch (e) { seekOk = false; }
+          }
+        },
+        onstreamcompleted: function () { finish('completed'); },
+        onerror: function (type) { errored = true; finish('error ' + type); },
+        onevent: function () {},
+        onsubtitlechange: function () {},
+        ondrmevent: function () {}
+      });
+      av.setDisplayRect(1240, 140, 620, 349);
+      av.setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX');
+      av.prepareAsync(function () {
+        try { av.play(); } catch (e) {
+          errored = true;
+          finish('play failed ' + e);
+        }
+      }, function (err) {
+        errored = true;
+        finish('prepare failed ' + err);
+      });
+    } catch (e) {
+      errored = true;
+      finish('open failed ' + e);
+      return;
+    }
+  }
 
   function finish(reason) {
     if (finished) return;
     finished = true;
-    clearTimeout(timer);
+    if (timer) { clearTimeout(timer); timer = null; }
     var elapsed = (new Date()).getTime() - startedAt;
     var ok;
-    if (item.expect === 'ok') {
+    if (!preflightOk) {
+      ok = false;
+    } else if (item.expect === 'ok') {
       ok = !errored && bufferingDone && maxMs >= (item.minMs || 3000);
       if (item.seekTo) ok = ok && seekOk && maxMs >= item.seekTo + 500;
       if (item.tracks) ok = ok && trackCount >= item.tracks;
@@ -271,6 +347,7 @@ function playMedia(item, done) {
     var detail = reason + ', ' + elapsed + ' ms, max position: ' + maxMs;
     if (item.tracks) detail += ', AUDIO tracks: ' + trackCount;
     if (item.seekTo) detail += ', seek ok: ' + (seekOk ? 'yes' : 'no');
+    if (preflightDetail) detail += ', preflight: ' + preflightDetail;
     add('playback: ' + item.label, ok ? 'PASS' : 'FAIL', detail);
     stopPlayer();
     if (done) done();

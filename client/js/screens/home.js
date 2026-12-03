@@ -8,7 +8,7 @@ Koka.Router.add('home', (function () {
   var data = { history: null, trending: null, favorites: null };
 
   function play(item) {
-    Koka.Router.go('player', { id: item.id });
+    Koka.Router.go('detail', { id: item.id });
   }
 
   function render() {
@@ -39,10 +39,13 @@ Koka.Router.add('home', (function () {
 
   function mount(rootEl) {
     mounted = true;
+    requests = [];
     data = { history: null, trending: null, favorites: null };
 
     rootEl.appendChild(Koka.UI.header([
       { label: 'Поиск', onEnter: function () { Koka.Router.go('search', {}); } },
+      { label: 'История', onEnter: function () { Koka.Router.go('history', {}); } },
+      { label: 'Избранное', onEnter: function () { Koka.Router.go('favorites', {}); } },
       { label: 'Настройки', onEnter: function () { Koka.Router.go('settings', {}); } }
     ]));
 

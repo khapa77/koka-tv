@@ -38,6 +38,7 @@ def _entry_to_item(entry: dict) -> dict:
         "id": video_id,
         "title": entry.get("title") or video_id,
         "channel": entry.get("uploader") or entry.get("channel") or "",
+        "channel_id": entry.get("channel_id") or entry.get("uploader_id") or "",
         "duration_ms": int((entry.get("duration") or 0) * 1000),
         "thumb": _thumb(video_id),
     }
@@ -68,12 +69,25 @@ class StubSource:
             if item["id"] == video_id:
                 meta = dict(item)
                 meta["published"] = "2026-01-01"
+                meta["channel_id"] = "UCstub"
                 meta["qualities"] = [
                     {"label": "1080p", "height": 1080, "fps": 30, "vcodec": "avc1", "transcode": False},
                     {"label": "720p", "height": 720, "fps": 30, "vcodec": "avc1", "transcode": False},
                 ]
                 return meta
         raise SourceError("E_SOURCE", "unknown stub video")
+
+    def related(self, video_id: str, limit: int = 20) -> list[dict]:
+        return [x for x in self.search("", limit + 1) if x["id"] != video_id][:limit]
+
+    def channel(self, channel_id: str, limit: int = 20) -> list[dict]:
+        return self.search(channel_id, limit)
+
+    def playlist(self, playlist_id: str, limit: int = 50) -> list[dict]:
+        return self.search(playlist_id, limit)
+
+    def subtitles(self, video_id: str, lang: str, out_dir: str) -> str | None:
+        return None
 
     def prepare(self, video_id: str, quality: str, workdir: str, progress,
                 cancel=None) -> Prepared:
@@ -167,6 +181,25 @@ class YouTubeSource:
         info, _client = self._extract_with_client(url)
         return info
 
+    def _flat(self, url: str, limit: int = 20) -> list[dict]:
+        """Extract a channel/playlist/mix listing without downloading media."""
+        last: SourceError | None = None
+        for client in self.clients:
+            try:
+                with self._ydl(self._opts(
+                    client, extract_flat=True, noplaylist=False,
+                    playlistend=max(1, int(limit)),
+                )) as ydl:
+                    info = ydl.extract_info(url, download=False)
+                entries = (info or {}).get("entries") or []
+                return [_entry_to_item(e) for e in entries[:limit]
+                        if isinstance(e, dict) and e.get("id")]
+            except Exception as exc:
+                last = self._map_error(exc)
+                if last.code not in ("E_AUTH", "E_DL", "E_TIMEOUT"):
+                    raise last
+        raise last or SourceError("E_DL", "no yt-dlp clients configured")
+
     # -- Source API -----------------------------------------------------
     def search(self, query: str, limit: int = 20) -> list[dict]:
         last: SourceError | None = None
@@ -207,6 +240,7 @@ class YouTubeSource:
             "id": video_id,
             "title": info.get("title") or video_id,
             "channel": info.get("uploader") or info.get("channel") or "",
+            "channel_id": info.get("channel_id") or info.get("uploader_id") or "",
             "duration_ms": int((info.get("duration") or 0) * 1000),
             "published": published,
             "thumb": _thumb(video_id),
@@ -218,6 +252,60 @@ class YouTubeSource:
                  "fps": 30, "vcodec": "avc1", "transcode": False}
             ]
         return meta
+
+    def related(self, video_id: str, limit: int = 20) -> list[dict]:
+        """YouTube Mix for the video; an empty list is a valid answer."""
+        url = "https://www.youtube.com/watch?v=%s&list=RD%s" % (video_id, video_id)
+        try:
+            items = self._flat(url, limit + 1)
+        except SourceError:
+            return []
+        return [x for x in items if x["id"] != video_id][:limit]
+
+    def channel(self, channel_id: str, limit: int = 20) -> list[dict]:
+        if channel_id.startswith("@"):
+            url = "https://www.youtube.com/%s/videos" % channel_id
+        else:
+            url = "https://www.youtube.com/channel/%s/videos" % channel_id
+        return self._flat(url, limit)
+
+    def playlist(self, playlist_id: str, limit: int = 50) -> list[dict]:
+        url = "https://www.youtube.com/playlist?list=%s" % playlist_id
+        return self._flat(url, limit)
+
+    def subtitles(self, video_id: str, lang: str, out_dir: str) -> str | None:
+        """Download WebVTT subtitles (manual first, auto as fallback)."""
+        os.makedirs(out_dir, exist_ok=True)
+        url = "https://www.youtube.com/watch?v=%s" % video_id
+        last: SourceError | None = None
+        for client in self.clients:
+            opts = self._opts(
+                client,
+                skip_download=True,
+                writesubtitles=True,
+                writeautomaticsub=True,
+                subtitleslangs=[lang],
+                subtitlesformat="vtt",
+                outtmpl=os.path.join(out_dir, "%(id)s.%(ext)s"),
+                overwrites=True,
+            )
+            try:
+                with self._ydl(opts) as ydl:
+                    ydl.download([url])
+            except Exception as exc:
+                last = self._map_error(exc)
+                if last.code not in ("E_AUTH", "E_DL", "E_TIMEOUT"):
+                    raise last
+                continue
+            candidates = [
+                p for p in glob.glob(os.path.join(out_dir, video_id + "*.vtt"))
+                if lang in os.path.basename(p)
+            ]
+            if candidates:
+                return max(candidates, key=os.path.getsize)
+        if last is not None:
+            raise last
+        return None
 
     def prepare(self, video_id: str, quality: str, workdir: str, progress,
                 cancel=None) -> Prepared:

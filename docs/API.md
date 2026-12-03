@@ -11,9 +11,19 @@
 | GET | `/api/v1/search?q=&limit=` | поиск (limit 1..30) |
 | GET | `/api/v1/trending?limit=` | тренды (может быть пусто) |
 | GET | `/api/v1/videos/{id}` | метаданные, качества, прогресс, избранное |
+| GET | `/api/v1/videos/{id}/related` | похожие видео (mix; может быть пусто) |
+| GET | `/api/v1/channels/{id}?limit=` | последние видео канала |
+| GET | `/api/v1/playlists/{id}?limit=` | элементы плейлиста |
+| GET | `/api/v1/suggest?q=` | поисковые подсказки (может быть пусто) |
+| GET | `/api/v1/subtitles/{id}?lang=` | URL WebVTT-субтитров |
+| GET | `/api/v1/sponsor/{id}` | сегменты SponsorBlock |
+| GET/PUT | `/api/v1/settings` | простые настройки `key -> value` |
 | POST | `/api/v1/videos/{id}/prepare` | создать job |
 | GET | `/api/v1/jobs/{job_id}` | состояние job |
+| GET | `/api/v1/jobs/{job_id}/events` | SSE прогресса |
+| DELETE | `/api/v1/jobs/{job_id}` | отменить активный job |
 | GET/HEAD | `/media/{id}/{quality}.mp4` | медиа, Range/206 |
+| GET/HEAD | `/media/subs/{id}/{lang}.vtt` | WebVTT-файл |
 | GET | `/api/v1/thumb/{id}?w=320` | постер 320×180 JPEG |
 | PUT | `/api/v1/progress/{id}` | сохранить позицию |
 | GET | `/api/v1/history?limit=` | история |
@@ -82,7 +92,38 @@
 
 Коды ошибок: `E_SOURCE`, `E_AUTH`, `E_NO_FORMAT`, `E_DL`, `E_MUX`, `E_PROBE`,
 `E_TRANSCODE`, `E_DISK`, `E_TIMEOUT`, `E_INTERNAL`, `E_NOT_READY`, `E_QUALITY`,
-`E_BUSY`, `E_MISSING`, `E_NO_YTDLP`, `E_REQUEST`.
+`E_BUSY`, `E_MISSING`, `E_NO_YTDLP`, `E_REQUEST`, `E_NO_SUB`, `E_LANG`,
+`E_SETTING`.
+
+Если задан `KOKA_API_TOKEN`, все `/api/v1/*`, кроме `/api/v1/health`, требуют
+заголовок `X-Koka-Token` или `?token=` (для SSE). Медиа и субтитры не требуют
+токена: `<object type="application/avplayer">` не умеет отправлять заголовки,
+поэтому хаб должен быть доступен только в LAN.
+
+`GET /api/v1/channels/{id}` и `/api/v1/playlists/{id}` возвращают
+`{"id": "...", "items": [...]}`; `related` — `{"items": [...]}`. Если YouTube
+не отдал mix/канал, список пустой, а не `502`.
+
+`GET /api/v1/subtitles/{id}?lang=ru` возвращает:
+
+```json
+{"lang": "ru", "url": "/media/subs/dQw4w9WgXcQ/ru.vtt"}
+```
+
+`GET /api/v1/sponsor/{id}`:
+
+```json
+{"items": [{"category": "sponsor", "start_ms": 12000, "end_ms": 45000}]}
+```
+
+Ошибки SponsorBlock не ломают playback: возвращается пустой список или
+устаревший кэш.
+
+`GET /api/v1/jobs/{id}/events` — SSE; при `ready`/`failed` поток закрывается.
+Клиент может продолжать polling `GET /jobs/{id}`.
+
+`DELETE /api/v1/jobs/{id}` отменяет только активный job; для завершённого —
+`409 E_NO_JOB`.
 
 `PUT /api/v1/progress/{id}`:
 

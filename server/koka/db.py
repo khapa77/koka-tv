@@ -47,6 +47,11 @@ CREATE TABLE IF NOT EXISTS cache (
     created_at INTEGER NOT NULL,
     last_access INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS jobs_active_idx ON jobs (video_id, quality, state);
 CREATE INDEX IF NOT EXISTS progress_updated_idx ON progress (updated_at);
 """
@@ -261,3 +266,23 @@ class Database:
         with self.conn() as db:
             rows = db.execute("SELECT * FROM cache ORDER BY last_access ASC").fetchall()
         return [dict(r) for r in rows]
+
+    # -- settings -------------------------------------------------------
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        with self.conn() as db:
+            row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self.conn() as db:
+            db.execute(
+                """INSERT INTO settings (key, value, updated_at) VALUES (?,?,?)
+                   ON CONFLICT(key) DO UPDATE SET value=excluded.value,
+                     updated_at=excluded.updated_at""",
+                (key, str(value), int(time.time())),
+            )
+
+    def settings(self) -> dict[str, str]:
+        with self.conn() as db:
+            rows = db.execute("SELECT key, value FROM settings ORDER BY key").fetchall()
+        return {row["key"]: row["value"] for row in rows}

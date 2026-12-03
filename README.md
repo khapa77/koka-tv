@@ -8,10 +8,11 @@ H.264/AAC MP4, телевизор воспроизводит его через A
 HEVC, VP8 и AAC/AC-3/DD+. Поэтому сервер всегда отдаёт H.264 High@4.1 + AAC-LC;
 VP9/AV1/Opus транскодируются. Подробности и источники — в `ARCHITECTURE.md`.
 
-Статус: M1.1 — исправлены восстановление jobs, конкурентный prepare, публикация/evict,
-ETag, клиентский роутер/recovery и probe; 38 host-тестов. На телевизоре
-приложение ещё не запускалось: сначала выполняется M0 — probe-WGT (`probe/`,
-`docs/M0_PROBE.md`).
+Статус: M1.2 — закрыты аудит-дефекты (жёсткий таймаут job, probe-preflight,
+AVPlay guards, throttling, pin активного playback); добавлены detail/history/
+favorites/channel/playlist, related, suggest, subtitles, SponsorBlock, SSE и
+токен; 48 host-тестов. На телевизоре приложение ещё не запускалось: сначала
+выполняется M0 — probe-WGT (`probe/`, `docs/M0_PROBE.md`).
 
 ## Состав
 
@@ -29,7 +30,7 @@ ARCHITECTURE.md    инженерное решение
 
 ```bash
 make fixtures        # сгенерировать тестовые MP4/WebM/HLS через ffmpeg
-make test            # 38 host-тестов: селектор, кэш, API, jobs, контракт
+make test            # 48 host-тестов: селектор, кэш, API, jobs, контракт
 make dev             # хаб на http://0.0.0.0:8080 (stub-источник)
 ```
 
@@ -71,6 +72,7 @@ TV по умолчанию: `192.168.1.189`, target `UE49M5510`; переопр�
 ## Документация
 
 - `ARCHITECTURE.md` — решение, ограничения платформы, медиапрофиль, риски.
+- `docs/YOUTUBE_CLIENT_SERVER_PLAN.md` — полный план реализации client-server YouTube (этапы, доноры, API, тесты).
 - `docs/INSTALL_HUB.md` — NUC7: venv, yt-dlp, bgutil POT, systemd.
 - `docs/INSTALL_TV.md` — Tizen Studio, сертификат, сборка, установка, логи.
 - `docs/M0_PROBE.md` — что проверить на телевизоре до основного кода.
@@ -84,7 +86,7 @@ TV по умолчанию: `192.168.1.189`, target `UE49M5510`; переопр�
 `uvicorn`, `yt-dlp`, `ffmpeg`.
 Переменные: `KOKA_MAX_JOBS` (16), `KOKA_JOB_TIMEOUT_S` (900),
 `KOKA_VAAPI_DEVICE` (`/dev/dri/renderD128`, пусто — libx264),
-`KOKA_CORS_ORIGINS` (`*` для LAN).
+`KOKA_CORS_ORIGINS` (`*` для LAN), `KOKA_API_TOKEN` (пусто — без токена).
 POT-провайдер: Node.js 22+ (или Deno 2) и пакет `bgutil-ytdlp-pot-provider`.
 Клиент: Tizen Studio CLI + Samsung-сертификат; на самом TV ничего ставить не нужно.
 

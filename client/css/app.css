@@ -381,3 +381,73 @@ body.player-mode #video-layer { display: block; }
 .set-item.focused { background: #fff; color: #000; }
 .set-item .val { float: right; color: #9aa0aa; }
 .set-item.focused .val { color: #333; }
+
+/* ---------- detail / library ---------- */
+
+.detail { padding: 30px 80px 20px 80px; }
+
+.detail-head {
+  display: -webkit-box;
+  display: -webkit-flex;
+  display: flex;
+  -webkit-align-items: flex-start;
+  align-items: flex-start;
+}
+
+.detail-head .thumb {
+  width: 480px;
+  height: 270px;
+  margin: 0;
+  border-radius: 12px;
+}
+
+.detail-info {
+  -webkit-flex: 1;
+  flex: 1;
+  margin-left: 44px;
+  min-width: 0;
+}
+
+.detail-title {
+  font-size: 44px;
+  line-height: 1.15;
+  font-weight: bold;
+  margin-bottom: 18px;
+}
+
+.detail-meta {
+  font-size: 26px;
+  color: #9aa0aa;
+  margin-bottom: 10px;
+}
+
+.detail-actions { margin-top: 28px; }
+
+.detail-btn {
+  display: inline-block;
+  padding: 16px 30px;
+  margin-right: 18px;
+  border-radius: 8px;
+  background: #1c1f26;
+  color: #e8e8e8;
+  font-size: 28px;
+}
+
+.detail-btn.focused { background: #fff; color: #000; }
+
+.library { padding: 20px 60px; }
+
+.subs-overlay {
+  position: absolute;
+  left: 240px;
+  bottom: 130px;
+  width: 1440px;
+  z-index: 5;
+  text-align: center;
+  font-size: 40px;
+  line-height: 1.25;
+  color: #fff;
+  text-shadow: 0 2px 4px #000, 0 0 8px #000;
+  white-space: pre-line;
+  pointer-events: none;
+}

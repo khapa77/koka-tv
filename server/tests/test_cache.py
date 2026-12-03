@@ -55,6 +55,19 @@ class CacheTest(unittest.TestCase):
         self.assertTrue(os.path.exists(keep))
         self.assertFalse(os.path.exists(cold))
 
+    def test_evict_skips_pinned_key(self):
+        cache = MediaCache(self.tmp, 50)
+        playing = self._write(cache, "playing/1080", 40, 1000)
+        cold = self._write(cache, "cold/720", 40, 2000)
+        cache.pin("playing/1080")
+        try:
+            removed = cache.evict()
+        finally:
+            cache.unpin("playing/1080")
+        self.assertEqual(removed, ["cold/720"])
+        self.assertTrue(os.path.exists(playing))
+        self.assertFalse(os.path.exists(cold))
+
 
 if __name__ == "__main__":
     unittest.main()

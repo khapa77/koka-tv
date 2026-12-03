@@ -19,7 +19,7 @@
 - `probe/`: FAIL при отсутствии AVPlay, отдельные VP9-only и VP9+Opus,
   `<object application/avplayer>`, seek, две аудиодорожки, `PROBEKEY`,
   блокировка медиа-тестов на время health/TLS.
-- `scripts/`, `docs/`, тесты: 38 host-тестов, новые фикстуры.
+- `scripts/`, `docs/`, тесты: 48 host-тестов, новые фикстуры.
 
 ## 0.1.0 — 2026-12-01
 

@@ -69,6 +69,17 @@ Koka.request = function (opts) {
     if (opts.body !== undefined && opts.body !== null) {
       xhr.setRequestHeader('Content-Type', 'application/json');
     }
+    if (opts.headers) {
+      for (var name in opts.headers) {
+        if (Object.prototype.hasOwnProperty.call(opts.headers, name)) {
+          try { xhr.setRequestHeader(name, opts.headers[name]); } catch (e) {}
+        }
+      }
+    }
+    var token = (window.KokaConfig && KokaConfig.token) || Koka.store.get('token');
+    if (token) {
+      try { xhr.setRequestHeader('X-Koka-Token', token); } catch (e) {}
+    }
     xhr.onreadystatechange = function () {
       if (xhr.readyState !== 4 || settled || aborted) return;
       if (xhr.status === 0 && retrying) return;

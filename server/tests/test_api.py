@@ -36,6 +36,7 @@ class ApiTest(unittest.TestCase):
         fixture = os.path.join(cls.tmp, "fixture.mp4")
         if not make_fixture(fixture):
             raise unittest.SkipTest("ffmpeg is not available")
+        cls.fixture = fixture
 
         settings = Settings(
             data_dir=os.path.join(cls.tmp, "data"),
@@ -77,34 +78,37 @@ class ApiTest(unittest.TestCase):
     def test_prepare_media_and_range(self):
         response = self.client.post("/api/v1/videos/stub1/prepare", json={"quality": "1080"})
         self.assertEqual(response.status_code, 200)
-        job_id = response.json()["job_id"]
+        payload = response.json()
+        job_id = payload["job_id"]
 
-        job = None
-        deadline = time.time() + 60
-        while time.time() < deadline:
-            job = self.client.get("/api/v1/jobs/%s" % job_id).json()
-            if job["state"] in ("ready", "failed"):
-                break
-            time.sleep(0.2)
+        job = payload
+        if payload.get("state") != "ready":
+            deadline = time.time() + 60
+            while time.time() < deadline:
+                job = self.client.get("/api/v1/jobs/%s" % job_id).json()
+                if job.get("state") in ("ready", "failed"):
+                    break
+                time.sleep(0.2)
         self.assertIsNotNone(job)
         self.assertEqual(job["state"], "ready", job)
+        media_url = job.get("url") or payload.get("url") or "/media/stub1/1080.mp4"
 
-        media_response = self.client.get("/media/stub1/1080.mp4")
+        media_response = self.client.get(media_url)
         self.assertEqual(media_response.status_code, 200)
         total = len(media_response.content)
         self.assertGreater(total, 1000)
         self.assertEqual(media_response.headers.get("accept-ranges"), "bytes")
 
-        partial = self.client.get("/media/stub1/1080.mp4", headers={"Range": "bytes=0-99"})
+        partial = self.client.get(media_url, headers={"Range": "bytes=0-99"})
         self.assertEqual(partial.status_code, 206)
         self.assertEqual(len(partial.content), 100)
         self.assertTrue(partial.headers["content-range"].startswith("bytes 0-99/"))
 
-        suffix = self.client.get("/media/stub1/1080.mp4", headers={"Range": "bytes=-50"})
+        suffix = self.client.get(media_url, headers={"Range": "bytes=-50"})
         self.assertEqual(suffix.status_code, 206)
         self.assertEqual(len(suffix.content), 50)
 
-        invalid = self.client.get("/media/stub1/1080.mp4",
+        invalid = self.client.get(media_url,
                                   headers={"Range": "bytes=999999999-"})
         self.assertEqual(invalid.status_code, 416)
 
@@ -205,10 +209,75 @@ class ApiTest(unittest.TestCase):
         self.assertTrue(payload["ready"])
         self.assertIsNone(payload["source_error"])
 
+    def test_optional_api_token(self):
+        tmp = tempfile.mkdtemp(prefix="koka-token-test-")
+        settings = Settings(
+            data_dir=os.path.join(tmp, "data"),
+            cache_dir=os.path.join(tmp, "cache"),
+            source="stub",
+            stub_fixture=self.fixture,
+            api_token="secret",
+            cache_limit_gb=0.01,
+            log_level="ERROR",
+        )
+        app = create_app(settings)
+        client = TestClient(app)
+        with client:
+            self.assertEqual(client.get("/api/v1/health").status_code, 200)
+            self.assertEqual(client.get("/api/v1/search", params={"q": "stub"}).status_code, 401)
+            self.assertEqual(
+                client.get("/api/v1/search", params={"q": "stub"},
+                           headers={"X-Koka-Token": "secret"}).status_code,
+                200,
+            )
+
     def test_thumb_placeholder(self):
         response = self.client.get("/api/v1/thumb/stub1")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["content-type"], "image/jpeg")
+
+    def test_detail_support_endpoints(self):
+        related = self.client.get("/api/v1/videos/stub1/related").json()["items"]
+        self.assertGreaterEqual(len(related), 1)
+        self.assertTrue(all(item["id"] != "stub1" for item in related))
+
+        channel = self.client.get("/api/v1/channels/UCstub").json()
+        self.assertEqual(channel["id"], "UCstub")
+        self.assertTrue(channel["items"])
+
+        playlist = self.client.get("/api/v1/playlists/PLstub").json()
+        self.assertEqual(playlist["id"], "PLstub")
+        self.assertTrue(playlist["items"])
+
+        self.assertEqual(self.client.get("/api/v1/subtitles/stub1?lang=en").status_code, 404)
+        self.assertEqual(
+            self.client.get("/api/v1/channels/bad%20id").status_code, 400
+        )
+
+    def test_job_events_stream_reaches_ready(self):
+        response = self.client.post("/api/v1/videos/stub1/prepare", json={"quality": "720"})
+        job_id = response.json()["job_id"]
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            job = self.client.get("/api/v1/jobs/%s" % job_id).json()
+            if job["state"] in ("ready", "failed"):
+                break
+            time.sleep(0.2)
+        self.assertEqual(job["state"], "ready", job)
+        events = self.client.get("/api/v1/jobs/%s/events" % job_id)
+        self.assertEqual(events.status_code, 200)
+        self.assertIn('"state": "ready"', events.text)
+
+    def test_cancel_unknown_job(self):
+        self.assertEqual(self.client.delete("/api/v1/jobs/nope").status_code, 404)
+
+    def test_settings_endpoint(self):
+        response = self.client.put("/api/v1/settings", json={"ui.locale": "ru"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["settings"]["ui.locale"], "ru")
+        self.assertEqual(self.client.get("/api/v1/settings").json()["settings"]["ui.locale"], "ru")
+        self.assertEqual(self.client.put("/api/v1/settings", json={"bad key": "x"}).status_code, 400)
+        self.assertEqual(self.client.put("/api/v1/settings", json={"x": None}).status_code, 400)
 
 
 if __name__ == "__main__":
